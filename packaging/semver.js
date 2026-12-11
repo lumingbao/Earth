@@ -1,5 +1,5 @@
-// Shared by macOS Installer JavaScript and Windows Script Host (JScript).
-// Keep ES3 syntax: both native installer engines predate modern JavaScript.
+// Used by macOS Installer JavaScript (packaging/macos/Distribution.xml).
+// Keep ES3 syntax: macOS Installer JavaScript predates modern ECMAScript.
 function earthParseVersion(value) {
     if (typeof value !== "string" || value.length > 512) {
         return null;
@@ -64,25 +64,4 @@ function earthCompareVersions(installed, offered) {
     }
     return left.prerelease.length === right.prerelease.length ? 0 :
         (left.prerelease.length < right.prerelease.length ? -1 : 1);
-}
-
-function earthWindowsInstallCheck() {
-    if (WScript.Arguments.length !== 1) {
-        return 3;
-    }
-    var installed;
-    var shell = new ActiveXObject("WScript.Shell");
-    try {
-        installed = shell.RegRead("HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Earth\\DisplayVersion");
-    } catch (error) {
-        // NSIS separately refuses an existing executable without readable,
-        // matching installation registration before any files are replaced.
-        return error.number === -2147024894 || error.number === -2147024893 ? 0 : 3;
-    }
-    var comparison = earthCompareVersions(installed, WScript.Arguments.Item(0));
-    return comparison === null ? 3 : (comparison > 0 ? 2 : 0);
-}
-
-if (typeof WScript !== "undefined") {
-    WScript.Quit(earthWindowsInstallCheck());
 }

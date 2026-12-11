@@ -149,7 +149,6 @@ if (-not $Makensis) {
 $SetupPath = Join-Path $DistDir "Earth-$Version-Windows-x64-Setup.exe"
 $NsiScript = Join-Path $RootDir "packaging\windows\installer.nsi"
 $IconPath = Join-Path $RootDir "packaging\windows\earth.ico"
-$VersionCheckScript = Join-Path $RootDir "packaging\semver.js"
 
 Write-Host "==> Building NSIS installer: $SetupPath"
 & $Makensis `
@@ -157,7 +156,6 @@ Write-Host "==> Building NSIS installer: $SetupPath"
     "/DVI_VERSION=$ViVersion" `
     "/DEXE_PATH=$StagedExe" `
     "/DICON_PATH=$IconPath" `
-    "/DVERSION_CHECK_SCRIPT=$VersionCheckScript" `
     "/DOUT_FILE=$SetupPath" `
     $NsiScript
 
