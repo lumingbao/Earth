@@ -12,16 +12,26 @@ pub(super) fn check_status(status: u32) -> Result<(), String> {
 }
 
 pub(super) fn download_to(url: &str, writer: &mut impl Write, limit: u64) -> Result<(), String> {
+    validate_https_url(url)?;
+    imp::download(url, writer, limit)
+}
+
+pub(super) fn resolve_redirect_location(url: &str) -> Result<Option<String>, String> {
+    validate_https_url(url)?;
+    imp::resolve_redirect_location(url)
+}
+
+fn validate_https_url(url: &str) -> Result<(), String> {
     if !url.starts_with("https://") || url.bytes().any(|b| b.is_ascii_control()) {
         return Err("更新服务地址必须使用 HTTPS".into());
     }
-    imp::download(url, writer, limit)
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
 mod imp {
     use super::*;
-    use std::ffi::{CString, c_char, c_int, c_long, c_void};
+    use std::ffi::{CStr, CString, c_char, c_int, c_long, c_void};
     use std::sync::OnceLock;
 
     #[link(name = "curl")]
@@ -147,6 +157,63 @@ mod imp {
         }
         check_status(status as u32)
     }
+
+    pub(super) fn resolve_redirect_location(url: &str) -> Result<Option<String>, String> {
+        static INIT: OnceLock<c_int> = OnceLock::new();
+        if *INIT.get_or_init(|| unsafe { curl_global_init(3) }) != 0 {
+            return Err("初始化系统 HTTPS 客户端失败".into());
+        }
+        let handle = Handle(unsafe { curl_easy_init() });
+        if handle.0.is_null() {
+            return Err("创建系统 HTTPS 请求失败".into());
+        }
+        let url = CString::new(url).map_err(|_| "无效的更新服务地址")?;
+        let ua = CString::new(format!("Earth/{}", super::super::CURRENT_VERSION)).unwrap();
+        let options = unsafe {
+            [
+                curl_easy_setopt(handle.0, 10002, url.as_ptr()), // CURLOPT_URL
+                curl_easy_setopt(handle.0, 10018, ua.as_ptr()),  // CURLOPT_USERAGENT
+                curl_easy_setopt(handle.0, 44, 1 as c_long),     // CURLOPT_NOBODY (HEAD)
+                curl_easy_setopt(handle.0, 52, 0 as c_long),     // CURLOPT_FOLLOWLOCATION = false
+                curl_easy_setopt(handle.0, 13, 30 as c_long),    // CURLOPT_TIMEOUT
+                curl_easy_setopt(handle.0, 78, 15 as c_long),    // CURLOPT_CONNECTTIMEOUT
+                curl_easy_setopt(handle.0, 99, 1 as c_long),     // CURLOPT_NOSIGNAL
+                curl_easy_setopt(handle.0, 181, 2 as c_long),    // CURLOPT_PROTOCOLS: HTTPS only
+                curl_easy_setopt(handle.0, 64, 1 as c_long),     // CURLOPT_SSL_VERIFYPEER
+                curl_easy_setopt(handle.0, 81, 2 as c_long),     // CURLOPT_SSL_VERIFYHOST
+            ]
+        };
+        if options.iter().any(|&status| status != 0) {
+            return Err("无法启用 HTTPS 安全校验，已中止请求".into());
+        }
+        let result = unsafe { curl_easy_perform(handle.0) };
+        if result != 0 {
+            return Err(format!(
+                "无法连接更新服务，请检查网络或代理设置（HTTPS 错误 {result}）"
+            ));
+        }
+        let mut status: c_long = 0;
+        if unsafe { curl_easy_getinfo(handle.0, 0x200002, &mut status as *mut c_long) } != 0 {
+            return Err("无法读取更新服务响应状态".into());
+        }
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let mut redirect: *const c_char = std::ptr::null();
+            if unsafe { curl_easy_getinfo(handle.0, 0x10001F, &mut redirect as *mut *const c_char) }
+                != 0
+                || redirect.is_null()
+            {
+                return Err("更新服务未返回重定向地址".into());
+            }
+            let location = unsafe { CStr::from_ptr(redirect) }
+                .to_str()
+                .map_err(|_| "更新服务返回无效重定向地址".to_string())?;
+            return Ok(Some(location.to_string()));
+        }
+        if (200..=299).contains(&status) {
+            return Ok(None);
+        }
+        check_status(status as u32).map(|()| None)
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -188,7 +255,12 @@ mod imp {
         }
         Ok(())
     }
-    pub(super) fn download(url: &str, writer: &mut impl Write, limit: u64) -> Result<(), String> {
+    struct WinHttpRequest {
+        request: Handle,
+        _connection: Handle,
+        _session: Handle,
+    }
+    fn open_request(url: &str, method: &str) -> Result<WinHttpRequest, String> {
         let (host, path) = url
             .strip_prefix("https://")
             .and_then(|url| url.split_once('/'))
@@ -222,7 +294,7 @@ mod imp {
         let connection =
             Handle::checked(unsafe { WinHttpConnect(session.0, host.as_ptr(), 443, 0) })?;
         let path = wide(&format!("/{path}"));
-        let method = wide("GET");
+        let method = wide(method);
         let request = Handle::checked(unsafe {
             WinHttpOpenRequest(
                 connection.0,
@@ -236,20 +308,16 @@ mod imp {
         })?;
         option(
             &request,
-            WINHTTP_OPTION_REDIRECT_POLICY,
-            WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
-        )?;
-        option(&request, WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS, 5)?;
-        option(
-            &request,
             WINHTTP_OPTION_AUTOLOGON_POLICY,
             WINHTTP_AUTOLOGON_SECURITY_LEVEL_HIGH,
         )?;
-        if unsafe { WinHttpSendRequest(request.0, null(), 0, null(), 0, 0, 0) } == 0
-            || unsafe { WinHttpReceiveResponse(request.0, null_mut()) } == 0
-        {
-            return Err(network_error());
-        }
+        Ok(WinHttpRequest {
+            request,
+            _connection: connection,
+            _session: session,
+        })
+    }
+    fn query_status_code(request: &Handle) -> Result<u32, String> {
         let mut status = 0u32;
         let mut size = 4u32;
         if unsafe {
@@ -265,6 +333,22 @@ mod imp {
         {
             return Err(network_error());
         }
+        Ok(status)
+    }
+    pub(super) fn download(url: &str, writer: &mut impl Write, limit: u64) -> Result<(), String> {
+        let req = open_request(url, "GET")?;
+        option(
+            &req.request,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            WINHTTP_OPTION_REDIRECT_POLICY_DISALLOW_HTTPS_TO_HTTP,
+        )?;
+        option(&req.request, WINHTTP_OPTION_MAX_HTTP_AUTOMATIC_REDIRECTS, 5)?;
+        if unsafe { WinHttpSendRequest(req.request.0, null(), 0, null(), 0, 0, 0) } == 0
+            || unsafe { WinHttpReceiveResponse(req.request.0, null_mut()) } == 0
+        {
+            return Err(network_error());
+        }
+        let status = query_status_code(&req.request)?;
         check_status(status)?;
         let mut remaining = limit;
         let started = Instant::now();
@@ -276,7 +360,7 @@ mod imp {
             let mut len = 0u32;
             if unsafe {
                 WinHttpReadData(
-                    request.0,
+                    req.request.0,
                     buffer.as_mut_ptr().cast(),
                     buffer.len() as u32,
                     &mut len,
@@ -298,6 +382,59 @@ mod imp {
         }
         Ok(())
     }
+    pub(super) fn resolve_redirect_location(url: &str) -> Result<Option<String>, String> {
+        let req = open_request(url, "HEAD")?;
+        option(
+            &req.request,
+            WINHTTP_OPTION_REDIRECT_POLICY,
+            WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+        )?;
+        if unsafe { WinHttpSendRequest(req.request.0, null(), 0, null(), 0, 0, 0) } == 0
+            || unsafe { WinHttpReceiveResponse(req.request.0, null_mut()) } == 0
+        {
+            return Err(network_error());
+        }
+        let status = query_status_code(&req.request)?;
+        if matches!(status, 301 | 302 | 303 | 307 | 308) {
+            let mut size = 0u32;
+            let _ = unsafe {
+                WinHttpQueryHeaders(
+                    req.request.0,
+                    WINHTTP_QUERY_LOCATION,
+                    null(),
+                    null_mut(),
+                    &mut size,
+                    null_mut(),
+                )
+            };
+            if size == 0 || size > 8192 {
+                return Err("更新服务未返回重定向地址".into());
+            }
+            let mut buf = vec![0u16; (size as usize).div_ceil(2)];
+            if unsafe {
+                WinHttpQueryHeaders(
+                    req.request.0,
+                    WINHTTP_QUERY_LOCATION,
+                    null(),
+                    buf.as_mut_ptr().cast(),
+                    &mut size,
+                    null_mut(),
+                )
+            } == 0
+            {
+                return Err(network_error());
+            }
+            let words = ((size as usize) / 2).min(buf.len());
+            let end = buf[..words].iter().position(|&c| c == 0).unwrap_or(words);
+            let location =
+                String::from_utf16(&buf[..end]).map_err(|_| "更新服务返回无效重定向地址")?;
+            return Ok(Some(location));
+        }
+        if (200..=299).contains(&status) {
+            return Ok(None);
+        }
+        check_status(status).map(|()| None)
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -308,6 +445,9 @@ mod imp {
         _writer: &mut impl Write,
         _limit: u64,
     ) -> Result<(), String> {
+        Err("当前平台请通过发布页面手动检查更新".into())
+    }
+    pub(super) fn resolve_redirect_location(_url: &str) -> Result<Option<String>, String> {
         Err("当前平台请通过发布页面手动检查更新".into())
     }
 }

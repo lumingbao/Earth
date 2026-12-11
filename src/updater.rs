@@ -1,4 +1,3 @@
-use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Read;
@@ -11,11 +10,14 @@ use std::sync::mpsc::Sender;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 mod http;
-use http::download_to;
+use http::{download_to, resolve_redirect_location};
 
-pub const GITHUB_LATEST_API: &str = "https://api.github.com/repos/lumingbao/Earth/releases/latest";
 pub const GITHUB_RELEASES_PAGE: &str = "https://github.com/lumingbao/Earth/releases";
+pub const GITHUB_LATEST_RELEASE_URL: &str = "https://github.com/lumingbao/Earth/releases/latest";
+pub const GITHUB_RELEASES_ATOM_URL: &str = "https://github.com/lumingbao/Earth/releases.atom";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
+const RELEASE_TAG_PREFIX: &str = "https://github.com/lumingbao/Earth/releases/tag/";
+const RELEASE_TAG_REL_PREFIX: &str = "/lumingbao/Earth/releases/tag/";
 const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/lumingbao/Earth/releases/download/";
 const MAX_METADATA_BYTES: u64 = 2 * 1024 * 1024;
 const MAX_ARCHIVE_BYTES: u64 = 512 * 1024 * 1024;
@@ -66,23 +68,6 @@ pub enum UpdaterEvent {
     },
 }
 
-#[derive(Debug, Deserialize)]
-struct GithubReleaseDto {
-    tag_name: String,
-    #[serde(default)]
-    draft: bool,
-    #[serde(default)]
-    prerelease: bool,
-    #[serde(default)]
-    assets: Vec<GithubAssetDto>,
-}
-
-#[derive(Debug, Deserialize)]
-struct GithubAssetDto {
-    name: String,
-    browser_download_url: String,
-}
-
 pub fn spawn_update_check(manual: bool, tx: Sender<UpdaterEvent>, ctx: egui::Context) {
     std::thread::spawn(move || {
         let outcome = fetch_latest_github_release();
@@ -100,22 +85,45 @@ pub fn spawn_update_download(info: ReleaseInfo, tx: Sender<UpdaterEvent>, ctx: e
     });
 }
 
+fn fetch_checksum_manifest(url: &str) -> Result<String, String> {
+    let mut body = Vec::new();
+    download_to(url, &mut body, MAX_METADATA_BYTES)?;
+    String::from_utf8(body).map_err(|_| "SHA256SUMS 不是有效文本".into())
+}
+
 fn fetch_latest_github_release() -> UpdateCheckOutcome {
     let prerelease_channel = parse_semver(CURRENT_VERSION).is_some_and(|v| !v.pre.is_empty());
-    let api = if prerelease_channel {
-        "https://api.github.com/repos/lumingbao/Earth/releases?per_page=100"
+    let publisher_configured = trusted_publisher().is_ok();
+    let result = if prerelease_channel {
+        let mut body = Vec::new();
+        download_to(GITHUB_RELEASES_ATOM_URL, &mut body, MAX_METADATA_BYTES).and_then(|()| {
+            let xml = std::str::from_utf8(&body).map_err(|_| "更新服务返回无效文本".to_string())?;
+            let Some(tag_name) = select_newest_tag_from_atom(xml) else {
+                return Err("未找到有效的发布版本，请前往 Releases 页面查看".into());
+            };
+            build_release_outcome(
+                &tag_name,
+                CURRENT_VERSION,
+                publisher_configured,
+                fetch_checksum_manifest,
+            )
+        })
     } else {
-        GITHUB_LATEST_API
+        resolve_redirect_location(GITHUB_LATEST_RELEASE_URL).and_then(|location| {
+            let Some(location) = location else {
+                return Ok(UpdateCheckOutcome::UpToDate(CURRENT_VERSION.to_string()));
+            };
+            let Some(tag_name) = extract_tag_from_redirect(&location)? else {
+                return Ok(UpdateCheckOutcome::UpToDate(CURRENT_VERSION.to_string()));
+            };
+            build_release_outcome(
+                &tag_name,
+                CURRENT_VERSION,
+                publisher_configured,
+                fetch_checksum_manifest,
+            )
+        })
     };
-    let mut body = Vec::new();
-    let result = download_to(api, &mut body, MAX_METADATA_BYTES).and_then(|()| {
-        let body = std::str::from_utf8(&body).map_err(|_| "更新服务返回无效文本".to_string())?;
-        if prerelease_channel {
-            parse_github_release_list(body, CURRENT_VERSION)
-        } else {
-            parse_github_release(body, CURRENT_VERSION)
-        }
-    });
     result.unwrap_or_else(UpdateCheckOutcome::Error)
 }
 
@@ -649,81 +657,178 @@ printf '%s\n' 'Update installed. Previous application is preserved at .bak.'
 "#
 }
 
-pub fn parse_github_release(
-    json_str: &str,
-    current_version: &str,
-) -> Result<UpdateCheckOutcome, String> {
-    let dto: GithubReleaseDto =
-        serde_json::from_str(json_str).map_err(|e| format!("解析版本信息失败: {e}"))?;
-    release_outcome(dto, current_version, trusted_publisher().is_ok())
+fn safe_tag_name(tag: &str) -> bool {
+    !tag.is_empty()
+        && !tag.contains('/')
+        && !tag.contains('\\')
+        && !tag.contains("..")
+        && !tag
+            .bytes()
+            .any(|b| b.is_ascii_control() || b.is_ascii_whitespace())
+        && parse_semver(tag).is_some()
 }
 
-fn parse_github_release_list(
-    json_str: &str,
-    current_version: &str,
-) -> Result<UpdateCheckOutcome, String> {
-    let releases: Vec<GithubReleaseDto> =
-        serde_json::from_str(json_str).map_err(|e| format!("解析版本列表失败: {e}"))?;
-    let newest = releases
-        .into_iter()
-        .filter(|release| !release.draft)
-        .filter_map(|release| parse_semver(&release.tag_name).map(|version| (version, release)))
-        .max_by(|(a, _), (b, _)| a.cmp_precedence(b))
-        .map(|(_, release)| release);
-    match newest {
-        Some(release) => release_outcome(release, current_version, trusted_publisher().is_ok()),
-        None => Err("未找到有效的发布版本，请前往 Releases 页面查看".into()),
+fn extract_tag_from_redirect(location: &str) -> Result<Option<String>, String> {
+    let clean = location
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/');
+    if clean == GITHUB_RELEASES_PAGE || clean == "/lumingbao/Earth/releases" {
+        return Ok(None);
     }
+    let Some(raw_tag) = clean
+        .strip_prefix(RELEASE_TAG_PREFIX)
+        .or_else(|| clean.strip_prefix(RELEASE_TAG_REL_PREFIX))
+    else {
+        return Err("更新服务返回了无法识别的重定向地址，请检查网络或代理设置".into());
+    };
+    let decoded = urlencoding::decode(raw_tag)
+        .map_err(|_| "远端 Release 缺少有效版本号".to_string())?
+        .into_owned();
+    if !safe_tag_name(&decoded) {
+        return Err("远端 Release 缺少有效版本号".into());
+    }
+    Ok(Some(decoded))
 }
 
-fn release_outcome(
-    dto: GithubReleaseDto,
+fn strip_xml_element(input: &str, tag: &str) -> String {
+    let open = format!("<{tag}");
+    let close = format!("</{tag}>");
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    while let Some(start) = rest.find(&open) {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + open.len()..];
+        let Some(end) = after_open.find(&close) else {
+            return out;
+        };
+        rest = &after_open[end + close.len()..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn extract_link_hrefs(entry_header: &str) -> Vec<String> {
+    let mut hrefs = Vec::new();
+    let mut rest = entry_header;
+    while let Some(link_start) = rest.find("<link") {
+        rest = &rest[link_start + 5..];
+        let Some(link_end) = rest.find('>') else {
+            break;
+        };
+        let attrs = &rest[..link_end];
+        rest = &rest[link_end + 1..];
+        for prefix in ["href=\"", "href='"] {
+            if let Some(pos) = attrs.find(prefix) {
+                let quote = prefix.as_bytes()[5] as char;
+                let value_start = &attrs[pos + prefix.len()..];
+                if let Some(end) = value_start.find(quote) {
+                    hrefs.push(value_start[..end].replace("&amp;", "&"));
+                    break;
+                }
+            }
+        }
+    }
+    hrefs
+}
+
+fn select_newest_tag_from_atom(xml: &str) -> Option<String> {
+    let mut best: Option<(semver::Version, String)> = None;
+    let mut rest = xml;
+    while let Some(entry_start) = rest.find("<entry") {
+        let after_open = &rest[entry_start..];
+        let Some(tag_close) = after_open.find('>') else {
+            break;
+        };
+        let body_start = &after_open[tag_close + 1..];
+        let Some(entry_end) = body_start.find("</entry>") else {
+            break;
+        };
+        let entry = &body_start[..entry_end];
+        rest = &body_start[entry_end + "</entry>".len()..];
+
+        // Ignore release notes body so changelog links cannot spoof a release tag.
+        let header = strip_xml_element(&strip_xml_element(entry, "content"), "summary");
+        for href in extract_link_hrefs(&header) {
+            if let Ok(Some(tag)) = extract_tag_from_redirect(&href)
+                && let Some(ver) = parse_semver(&tag)
+                && best
+                    .as_ref()
+                    .is_none_or(|(best_ver, _)| ver.cmp_precedence(best_ver).is_gt())
+            {
+                best = Some((ver, tag));
+            }
+        }
+    }
+    best.map(|(_, tag)| tag)
+}
+
+fn build_release_outcome<F>(
+    tag_name: &str,
     current_version: &str,
     publisher_configured: bool,
-) -> Result<UpdateCheckOutcome, String> {
+    fetch_manifest: F,
+) -> Result<UpdateCheckOutcome, String>
+where
+    F: FnOnce(&str) -> Result<String, String>,
+{
     let current = parse_semver(current_version).ok_or("当前版本号格式无效")?;
-    if dto.draft || (dto.prerelease && current.pre.is_empty()) {
-        return Ok(UpdateCheckOutcome::UpToDate(current_version.to_string()));
+    if !safe_tag_name(tag_name) {
+        return Err("远端 Release 缺少有效版本号".into());
     }
-    let remote = parse_semver(&dto.tag_name).ok_or("远端 Release 缺少有效版本号")?;
+    let remote = parse_semver(tag_name).ok_or("远端 Release 缺少有效版本号")?;
     if (!remote.pre.is_empty() && current.pre.is_empty()) || remote.cmp_precedence(&current).is_le()
     {
         return Ok(UpdateCheckOutcome::UpToDate(current_version.to_string()));
     }
-    let version = normalize_version(&dto.tag_name);
-    let checksum = dto.assets.iter().find(|a| {
-        a.name == "SHA256SUMS.txt"
-            && trusted_asset_url(&dto.tag_name, &a.name, &a.browser_download_url)
-    });
-    let asset = dto.assets.iter().find(|a| {
-        supported_installer_name(&a.name, &version)
-            && trusted_asset_url(&dto.tag_name, &a.name, &a.browser_download_url)
-    });
-    let automatic = publisher_configured && checksum.is_some() && asset.is_some();
+    let version = normalize_version(tag_name);
+    let mut download_url = None;
+    let mut asset_name = None;
+    let mut checksum_url = None;
+
+    if publisher_configured && let Some(expected_asset) = expected_installer_name(&version) {
+        let candidate_checksum = format!("{RELEASE_DOWNLOAD_PREFIX}{tag_name}/SHA256SUMS.txt");
+        let candidate_download = format!("{RELEASE_DOWNLOAD_PREFIX}{tag_name}/{expected_asset}");
+        if trusted_asset_url(tag_name, "SHA256SUMS.txt", &candidate_checksum)
+            && trusted_asset_url(tag_name, &expected_asset, &candidate_download)
+            && let Ok(manifest) = fetch_manifest(&candidate_checksum)
+            && expected_checksum(&manifest, &expected_asset).is_ok()
+        {
+            download_url = Some(candidate_download);
+            asset_name = Some(expected_asset);
+            checksum_url = Some(candidate_checksum);
+        }
+    }
+
     Ok(UpdateCheckOutcome::UpdateAvailable(ReleaseInfo {
         version,
-        html_url: format!("{GITHUB_RELEASES_PAGE}/tag/{}", dto.tag_name),
-        tag_name: dto.tag_name,
-        download_url: automatic.then(|| asset.unwrap().browser_download_url.clone()),
-        asset_name: automatic.then(|| asset.unwrap().name.clone()),
-        checksum_url: automatic.then(|| checksum.unwrap().browser_download_url.clone()),
+        html_url: format!("{GITHUB_RELEASES_PAGE}/tag/{tag_name}"),
+        tag_name: tag_name.to_string(),
+        download_url,
+        asset_name,
+        checksum_url,
     }))
 }
 
-fn supported_installer_name(name: &str, version: &str) -> bool {
+fn expected_installer_name(version: &str) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        name == format!("Earth-{version}-macOS-universal.dmg")
+        Some(format!("Earth-{version}-macOS-universal.dmg"))
     }
     #[cfg(target_os = "windows")]
     {
-        name == format!("Earth-{version}-Windows-x64-Setup.exe")
+        Some(format!("Earth-{version}-Windows-x64-Setup.exe"))
     }
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (name, version);
-        false
+        let _ = version;
+        None
     }
+}
+
+fn supported_installer_name(name: &str, version: &str) -> bool {
+    expected_installer_name(version).is_some_and(|expected| name == expected)
 }
 
 pub fn normalize_version(raw: &str) -> String {
@@ -821,25 +926,22 @@ mod tests {
         let file_name = "Earth-9.0.0-macOS-universal.dmg";
         #[cfg(target_os = "windows")]
         let file_name = "Earth-9.0.0-Windows-x64-Setup.exe";
+        let digest = "a".repeat(64);
+        let manifest_with_asset = format!("{digest}  {file_name}\n");
         let release = |include_manifest: bool, configured: bool| {
-            let mut assets = vec![GithubAssetDto {
-                name: file_name.into(),
-                browser_download_url: format!("{RELEASE_DOWNLOAD_PREFIX}v9.0.0/{file_name}"),
-            }];
-            if include_manifest {
-                assets.push(GithubAssetDto {
-                    name: "SHA256SUMS.txt".into(),
-                    browser_download_url: format!("{RELEASE_DOWNLOAD_PREFIX}v9.0.0/SHA256SUMS.txt"),
-                });
-            }
-            let dto = GithubReleaseDto {
-                tag_name: "v9.0.0".into(),
-                draft: false,
-                prerelease: false,
-                assets,
-            };
             let UpdateCheckOutcome::UpdateAvailable(info) =
-                release_outcome(dto, "1.0.0", configured).unwrap()
+                build_release_outcome("v9.0.0", "1.0.0", configured, |url| {
+                    assert_eq!(
+                        url,
+                        format!("{RELEASE_DOWNLOAD_PREFIX}v9.0.0/SHA256SUMS.txt")
+                    );
+                    if include_manifest {
+                        Ok(manifest_with_asset.clone())
+                    } else {
+                        Err("missing".into())
+                    }
+                })
+                .unwrap()
             else {
                 panic!("valid newer releases remain discoverable");
             };
@@ -878,10 +980,11 @@ mod tests {
 
     #[test]
     fn unconfigured_build_keeps_manual_download_and_disables_install() {
-        let json = r#"{"tag_name":"v9.0.0","assets":[]}"#;
-        let dto = serde_json::from_str(json).unwrap();
         let UpdateCheckOutcome::UpdateAvailable(release) =
-            release_outcome(dto, "1.0.0", false).unwrap()
+            build_release_outcome("v9.0.0", "1.0.0", false, |_| {
+                panic!("unconfigured build should not fetch SHA256SUMS during check")
+            })
+            .unwrap()
         else {
             panic!()
         };
@@ -895,20 +998,55 @@ mod tests {
     }
 
     #[test]
-    fn prerelease_channel_selects_newest_and_stable_channel_excludes_it() {
-        let json = r#"[{"tag_name":"v0.5.0-beta.2","prerelease":true},{"tag_name":"v0.5.0-beta.10","prerelease":true}]"#;
+    fn redirect_location_extracts_valid_tags_and_rejects_foreign_hosts() {
+        assert_eq!(
+            extract_tag_from_redirect("https://github.com/lumingbao/Earth/releases/tag/v0.6.0")
+                .unwrap(),
+            Some("v0.6.0".into())
+        );
+        assert_eq!(
+            extract_tag_from_redirect("/lumingbao/Earth/releases/tag/v0.6.0-rc.1%2Bbuild1?foo=1")
+                .unwrap(),
+            Some("v0.6.0-rc.1+build1".into())
+        );
+        assert_eq!(
+            extract_tag_from_redirect("https://github.com/lumingbao/Earth/releases").unwrap(),
+            None
+        );
+        assert!(
+            extract_tag_from_redirect("https://evil.example/lumingbao/Earth/releases/tag/v9.0.0")
+                .is_err()
+        );
+        assert!(
+            extract_tag_from_redirect("https://github.com/lumingbao/Earth/releases/tag/not-semver")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn prerelease_channel_selects_newest_from_atom_and_ignores_changelog_links() {
+        let atom = r#"<?xml version="1.0" encoding="UTF-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <link rel="alternate" href="https://github.com/lumingbao/Earth/releases"/>
+  <entry>
+    <link rel="alternate" type="text/html" href="https://github.com/lumingbao/Earth/releases/tag/v0.5.0-beta.2"/>
+    <content type="html">&lt;a href="https://github.com/lumingbao/Earth/releases/tag/v9.9.9"&gt;fake&lt;/a&gt;</content>
+  </entry>
+  <entry>
+    <link type="text/html" href="https://github.com/lumingbao/Earth/releases/tag/v0.5.0-beta.10" rel="alternate"/>
+    <content type="html">notes</content>
+  </entry>
+</feed>"#;
+        let newest = select_newest_tag_from_atom(atom).unwrap();
+        assert_eq!(newest, "v0.5.0-beta.10");
         let UpdateCheckOutcome::UpdateAvailable(release) =
-            parse_github_release_list(json, "0.5.0-beta.1").unwrap()
+            build_release_outcome(&newest, "0.5.0-beta.1", false, |_| unreachable!()).unwrap()
         else {
             panic!()
         };
         assert_eq!(release.version, "0.5.0-beta.10");
         assert!(matches!(
-            parse_github_release(
-                r#"{"tag_name":"v0.5.0-beta.10","prerelease":true}"#,
-                "0.4.0"
-            )
-            .unwrap(),
+            build_release_outcome("v0.5.0-beta.10", "0.4.0", false, |_| unreachable!()).unwrap(),
             UpdateCheckOutcome::UpToDate(_)
         ));
     }
@@ -926,5 +1064,31 @@ mod tests {
             Some(PathBuf::from("/Applications/Earth.app"))
         );
         assert_eq!(find_bundle_from_exe_path(Path::new("/tmp/earth")), None);
+    }
+
+    #[test]
+    #[ignore = "requires live network access to github.com"]
+    fn live_github_non_api_update_check_resolves_tag_and_atom() {
+        let location = resolve_redirect_location(GITHUB_LATEST_RELEASE_URL)
+            .expect("HEAD releases/latest should succeed")
+            .expect("releases/latest should return a redirect Location");
+        let tag = extract_tag_from_redirect(&location)
+            .expect("redirect Location should parse")
+            .expect("redirect Location should contain a release tag");
+        assert!(parse_semver(&tag).is_some(), "unexpected tag: {tag}");
+
+        let mut atom_bytes = Vec::new();
+        download_to(
+            GITHUB_RELEASES_ATOM_URL,
+            &mut atom_bytes,
+            MAX_METADATA_BYTES,
+        )
+        .expect("GET releases.atom should succeed");
+        let atom = std::str::from_utf8(&atom_bytes).expect("releases.atom should be UTF-8");
+        let newest = select_newest_tag_from_atom(atom).expect("releases.atom should have a tag");
+        assert!(
+            parse_semver(&newest).is_some(),
+            "unexpected atom tag: {newest}"
+        );
     }
 }
