@@ -383,6 +383,91 @@ impl EarthApp {
         self.popup_state.scroll_to_selection = true;
     }
 
+    fn start_external_drag_for_items(&mut self, ctx: &egui::Context, ids: &[i64]) {
+        let mut texts = Vec::new();
+        let mut files = Vec::new();
+        let mut image_sources = Vec::new();
+        for &id in ids {
+            let Ok(item) = self.storage.item(id) else {
+                continue;
+            };
+            let masked = self.settings.enable_privacy_masking
+                && item.is_sensitive()
+                && !self.popup_state.revealed_sensitive_ids.contains(&id);
+            if masked {
+                continue;
+            }
+            match item.kind {
+                crate::model::ClipKind::Text => {
+                    if let Some(t) = item.text_content
+                        && !t.is_empty()
+                    {
+                        texts.push(t);
+                    }
+                }
+                crate::model::ClipKind::Files => {
+                    for f in item.files {
+                        let p = PathBuf::from(&f.path);
+                        if p.exists() {
+                            files.push(p);
+                        }
+                    }
+                }
+                crate::model::ClipKind::Image => {
+                    if let Some(p) = item.image_path {
+                        let path = PathBuf::from(p);
+                        if path.is_file() {
+                            image_sources.push((id, path));
+                        }
+                    }
+                }
+            }
+        }
+
+        let payload = if !files.is_empty() {
+            platform::ExternalDragPayload::Files(files)
+        } else if !image_sources.is_empty() {
+            let stage_dir =
+                std::env::temp_dir().join(format!("earth-drag-out-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&stage_dir);
+            if let Err(e) = std::fs::create_dir_all(&stage_dir) {
+                self.popup_state.set_status_banner(
+                    tf("app.drag_out_failed", &[("error", &e.to_string())]),
+                    true,
+                );
+                ctx.request_repaint();
+                return;
+            }
+            let mut staged = Vec::new();
+            for (id, src) in image_sources {
+                let dst = stage_dir.join(format!("Earth-image-{id}.png"));
+                if std::fs::copy(&src, &dst).is_ok() {
+                    staged.push(dst);
+                }
+            }
+            if staged.is_empty() {
+                self.popup_state
+                    .set_status_banner(t("app.drag_out_empty"), true);
+                ctx.request_repaint();
+                return;
+            }
+            platform::ExternalDragPayload::ImageFiles(staged)
+        } else if !texts.is_empty() {
+            platform::ExternalDragPayload::Text(texts.join("\n"))
+        } else {
+            self.popup_state
+                .set_status_banner(t("app.drag_out_empty"), true);
+            ctx.request_repaint();
+            return;
+        };
+
+        if let Err(err) = platform::start_external_drag(&payload) {
+            self.popup_state
+                .set_status_banner(tf("app.drag_out_failed", &[("error", &err)]), true);
+            ctx.request_repaint();
+        }
+    }
+
     fn reload_items(&mut self) {
         self.popup_state.release_images();
         self.history.refresh(self.view_mode == ViewMode::Settings);
@@ -481,6 +566,11 @@ impl EarthApp {
                 crate::model::SortOrder::CopyCount => b
                     .copy_count
                     .cmp(&a.copy_count)
+                    .then_with(|| b.last_copied_at.cmp(&a.last_copied_at))
+                    .then_with(|| b.id.cmp(&a.id)),
+                crate::model::SortOrder::Manual => b
+                    .manual_order
+                    .total_cmp(&a.manual_order)
                     .then_with(|| b.last_copied_at.cmp(&a.last_copied_at))
                     .then_with(|| b.id.cmp(&a.id)),
             });
@@ -1704,6 +1794,28 @@ impl eframe::App for EarthApp {
                                                 ctx.request_repaint();
                                             }
                                         }
+                                        PopupAction::ReorderItems {
+                                            moving_ids,
+                                            target_id,
+                                            place_before,
+                                            partition_ids,
+                                        } => {
+                                            match self.storage.reorder_items(
+                                                &moving_ids,
+                                                target_id,
+                                                place_before,
+                                                &partition_ids,
+                                            ) {
+                                                Ok(()) => {
+                                                    self.reload_items();
+                                                    ctx.request_repaint();
+                                                }
+                                                Err(err) => self.report_error(err),
+                                            }
+                                        }
+                                        PopupAction::StartExternalDrag(ids) => {
+                                            self.start_external_drag_for_items(&ctx, &ids);
+                                        }
                                         PopupAction::ClearUnpinned => {
                                             if let Err(err) = self.clear_history(false) {
                                                 self.report_error(err);
@@ -2212,6 +2324,7 @@ fn prepare_launcher_reopen(was_visible: bool, state: &mut PopupState, search_dir
     state.inline_edit_text = None;
     state.inline_edit_note = None;
     state.qr_preview_id = None;
+    state.active_item_drag = None;
     state.clear_multi_select();
 }
 
@@ -2719,6 +2832,7 @@ mod tests {
                 collection_id: None,
                 note: None,
                 text_truncated: false,
+                manual_order: 0.0,
                 has_rich_text: false,
                 detected_color: None,
                 is_url: false,

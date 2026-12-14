@@ -119,6 +119,16 @@ pub(super) fn render_items_list(
         let mut selected_row_rect: Option<egui::Rect> = None;
 
         let row_height = settings.appearance.effective_row_height();
+        let can_reorder = settings.sort_order == SortOrder::Manual
+            && state.search_query.trim().is_empty()
+            && state
+                .active_item_drag
+                .as_ref()
+                .is_some_and(|d| d.uniform_pinned.is_some());
+        let pointer_pos = ui.ctx().input(|i| i.pointer.latest_pos());
+        let pointer_released = ui.ctx().input(|i| i.pointer.any_released());
+        let mut reorder_drop: Option<(i64, bool, bool, egui::Rect)> = None;
+
         state.external_selection_bar = true;
         for (idx, res) in results.iter().enumerate() {
             let item = &res.item;
@@ -169,9 +179,51 @@ pub(super) fn render_items_list(
                 selected_row_rect = Some(resp.rect);
                 selected_row_span = Some((resp.rect.min.y - origin_y, resp.rect.height()));
             }
+
+            if can_reorder
+                && let Some(pos) = pointer_pos
+                && resp.rect.contains(pos)
+                && let Some(drag) = state.active_item_drag.as_ref()
+                && drag.uniform_pinned == Some(item.pinned)
+                && !drag.ids.contains(&item.id)
+            {
+                let place_before = pos.y < resp.rect.center().y;
+                reorder_drop = Some((item.id, place_before, item.pinned, resp.rect));
+            }
         }
         state.external_selection_bar = false;
         state.selection_glide_blend = 1.0;
+
+        if let Some((target_id, place_before, partition_pinned, target_rect)) = reorder_drop {
+            let line_y = if place_before {
+                target_rect.min.y - 1.5
+            } else {
+                target_rect.max.y + 1.5
+            };
+            let painter = ui.painter();
+            painter.line_segment(
+                [
+                    pos2(target_rect.min.x + 6.0, line_y),
+                    pos2(target_rect.max.x - 6.0, line_y),
+                ],
+                Stroke::new(2.5, palette.accent),
+            );
+            painter.circle_filled(pos2(target_rect.min.x + 6.0, line_y), 3.5, palette.accent);
+
+            if pointer_released && let Some(drag) = state.active_item_drag.take() {
+                let partition_ids: Vec<i64> = results
+                    .iter()
+                    .filter(|r| r.item.pinned == partition_pinned)
+                    .map(|r| r.item.id)
+                    .collect();
+                actions.push(PopupAction::ReorderItems {
+                    moving_ids: drag.ids,
+                    target_id,
+                    place_before,
+                    partition_ids,
+                });
+            }
+        }
 
         // Paint silky content-space gliding selection bar + subtle focus capsule
         if let Some(sel_rect) = selected_row_rect {

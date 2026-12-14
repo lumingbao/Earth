@@ -12,6 +12,7 @@ struct Stamp {
     copy_count: i64,
     pinned: bool,
     collection_id: Option<i64>,
+    manual_order_bits: u64,
     digest: [u8; 16],
 }
 
@@ -116,7 +117,7 @@ impl Storage {
             let mut stmt = self
                 .conn
                 .prepare(
-                    "SELECT id,content_hash,last_copied_at,copy_count,pinned,collection_id,note FROM items",
+                    "SELECT id,content_hash,last_copied_at,copy_count,pinned,collection_id,note,manual_order FROM items",
                 )
                 .map_err(|e| e.to_string())?;
             let rows = stmt
@@ -124,6 +125,7 @@ impl Storage {
                     let id = r.get::<_, i64>(0)?;
                     let hash_ref = r.get_ref(1)?.as_bytes()?;
                     let note_ref = r.get_ref(6)?.as_bytes_or_null()?;
+                    let manual_order: f64 = r.get(7)?;
                     Ok((
                         id,
                         Stamp {
@@ -131,6 +133,7 @@ impl Storage {
                             copy_count: r.get(3)?,
                             pinned: r.get(4)?,
                             collection_id: r.get(5)?,
+                            manual_order_bits: manual_order.to_bits(),
                             digest: stamp_digest(hash_ref, note_ref),
                         },
                     ))

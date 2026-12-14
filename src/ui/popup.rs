@@ -2,7 +2,7 @@ use crate::hotkey::{consume_egui_shortcut, format_shortcut_display};
 use crate::i18n::{t, tf};
 use crate::model::{
     AppSettings, CategoryFilter, ClipItem, ClipKind, Collection, CopyTriggerMode, PasteBehavior,
-    SearchBoxVisibility, SearchMode, format_bytes, truncate_chars,
+    RowDragBehavior, SearchBoxVisibility, SearchMode, SortOrder, format_bytes, truncate_chars,
 };
 use crate::search::SearchResultItem;
 use crate::transforms::{
@@ -38,6 +38,15 @@ pub struct VerticalNavHold {
     pub pressed_at: f64,
     /// `egui` input clock (seconds) when the next accelerated repeat step should fire.
     pub next_step_at: f64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ActiveItemDrag {
+    pub ids: Vec<i64>,
+    /// `Some(pinned)` when all dragged items share the same pinned state; `None` if mixed.
+    pub uniform_pinned: Option<bool>,
+    pub label: String,
+    pub os_drag_dispatched: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -80,6 +89,13 @@ pub enum PopupAction {
         collection_id: Option<i64>,
     },
     BatchCopyJoined(Vec<i64>),
+    ReorderItems {
+        moving_ids: Vec<i64>,
+        target_id: i64,
+        place_before: bool,
+        partition_ids: Vec<i64>,
+    },
+    StartExternalDrag(Vec<i64>),
     ClearUnpinned,
     OpenSettings,
     TogglePause,
@@ -119,6 +135,7 @@ pub struct PopupState {
     pub selected_ids: HashSet<i64>,
     pub selection_anchor_id: Option<i64>,
     pub confirm_batch_delete: bool,
+    pub active_item_drag: Option<ActiveItemDrag>,
     pub preview_open: bool,
     pub window_pinned: bool,
     pub workbench_side: WorkbenchSide,
@@ -163,6 +180,7 @@ impl Default for PopupState {
             selected_ids: HashSet::new(),
             selection_anchor_id: None,
             confirm_batch_delete: false,
+            active_item_drag: None,
             preview_open: false,
             window_pinned: false,
             workbench_side: WorkbenchSide::Right,

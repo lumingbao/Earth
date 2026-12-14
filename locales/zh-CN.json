@@ -12,6 +12,9 @@
   "model.sort_order.last_copied": "上次复制时间",
   "model.sort_order.first_copied": "首次复制时间",
   "model.sort_order.copy_count": "复制次数",
+  "model.sort_order.manual": "手动排序",
+  "model.row_drag.move_window": "拖动窗口",
+  "model.row_drag.drag_item": "拖拽条目（重排 / 分组 / 拖出应用）",
   "model.popup_pos.cursor": "光标",
   "model.popup_pos.screen_center": "屏幕中心",
   "model.popup_pos.window_center": "窗口中心",
@@ -445,5 +448,10 @@
   "app.theme_export_ok": "✓ 主题配置已导出至 {path}",
   "app.theme_export_failed": "导出主题失败：{error}",
   "app.theme_import_ok": "✓ 已导入并应用主题配置",
-  "app.theme_import_failed": "导入主题失败：{error}"
+  "app.theme_import_failed": "导入主题失败：{error}",
+  "settings.general.row_drag": "列表行拖拽行为：",
+  "settings.general.row_drag_hint": "「手动排序」下可直接拖行重排；按住 Alt/Option 也可随时拖出条目到其他应用或顶部分组胶囊。",
+  "drag.multi_label": "已选 {count} 条记录",
+  "app.drag_out_empty": "所选记录没有可拖出的有效内容（敏感项需先展开）",
+  "app.drag_out_failed": "发起系统拖出失败：{error}"
 }

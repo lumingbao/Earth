@@ -29,6 +29,13 @@ pub struct AvailableSystemFonts {
     pub monospace: Vec<SystemFontOption>,
 }
 
+#[derive(Debug, Clone)]
+pub enum ExternalDragPayload {
+    Text(String),
+    Files(Vec<PathBuf>),
+    ImageFiles(Vec<PathBuf>),
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod fallback;
 #[cfg(target_os = "macos")]
@@ -194,6 +201,10 @@ pub fn preferred_system_fonts() -> PreferredSystemFonts {
 
 pub fn available_system_fonts() -> AvailableSystemFonts {
     imp::available_system_fonts()
+}
+
+pub fn start_external_drag(payload: &ExternalDragPayload) -> Result<(), String> {
+    imp::start_external_drag(payload)
 }
 
 pub const AUTOSTART_ARG: &str = "--autostart";

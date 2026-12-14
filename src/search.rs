@@ -184,6 +184,11 @@ pub fn filter_and_search_with(
                 .copy_count
                 .cmp(&a.copy_count)
                 .then_with(|| b.last_copied_at.cmp(&a.last_copied_at)),
+            SortOrder::Manual => b
+                .manual_order
+                .total_cmp(&a.manual_order)
+                .then_with(|| b.last_copied_at.cmp(&a.last_copied_at))
+                .then_with(|| b.id.cmp(&a.id)),
         }
     });
 
@@ -445,6 +450,7 @@ mod tests {
             is_url: false,
             note: None,
             text_truncated: false,
+            manual_order: 0.0,
             has_rich_text: false,
         })
     }
@@ -584,5 +590,60 @@ mod tests {
         .unwrap();
         assert_eq!(regex.len(), 1);
         assert_eq!(regex[0].item.id, 3);
+    }
+
+    #[test]
+    fn manual_sort_order_uses_manual_order_within_pinned_partitions_and_survives_mode_switch() {
+        let mut a = sample_text_item(1, "alpha", false, 300);
+        let mut b = sample_text_item(2, "beta", false, 200);
+        let mut c = sample_text_item(3, "gamma", false, 100);
+        let mut p1 = sample_text_item(4, "pinned-1", true, 50);
+        let mut p2 = sample_text_item(5, "pinned-2", true, 400);
+        Arc::make_mut(&mut a).manual_order = 1000.0;
+        Arc::make_mut(&mut b).manual_order = 3000.0;
+        Arc::make_mut(&mut c).manual_order = 2000.0;
+        Arc::make_mut(&mut p1).manual_order = 5000.0;
+        Arc::make_mut(&mut p2).manual_order = 4000.0;
+        let items = vec![a, b, c, p1, p2];
+
+        let manual = filter_and_search(
+            &items,
+            "",
+            CategoryFilter::All,
+            SearchMode::Exact,
+            SortOrder::Manual,
+            PinPosition::Top,
+            false,
+        )
+        .unwrap();
+        let manual_ids: Vec<i64> = manual.iter().map(|r| r.item.id).collect();
+        assert_eq!(manual_ids, vec![4, 5, 2, 3, 1]);
+
+        let by_time = filter_and_search(
+            &items,
+            "",
+            CategoryFilter::All,
+            SearchMode::Exact,
+            SortOrder::LastCopiedAt,
+            PinPosition::Top,
+            false,
+        )
+        .unwrap();
+        let time_ids: Vec<i64> = by_time.iter().map(|r| r.item.id).collect();
+        assert_eq!(time_ids, vec![5, 4, 1, 2, 3]);
+
+        // Switching back to Manual restores the saved manual order.
+        let manual_again = filter_and_search(
+            &items,
+            "",
+            CategoryFilter::All,
+            SearchMode::Exact,
+            SortOrder::Manual,
+            PinPosition::Top,
+            false,
+        )
+        .unwrap();
+        let manual_again_ids: Vec<i64> = manual_again.iter().map(|r| r.item.id).collect();
+        assert_eq!(manual_again_ids, vec![4, 5, 2, 3, 1]);
     }
 }

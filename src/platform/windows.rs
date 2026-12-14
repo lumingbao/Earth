@@ -385,6 +385,598 @@ pub fn available_system_fonts() -> crate::platform::AvailableSystemFonts {
     AvailableSystemFonts { ui, monospace }
 }
 
+mod drag_out {
+    use crate::platform::ExternalDragPayload;
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStrExt;
+    use std::path::PathBuf;
+    use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use windows_sys::Win32::Foundation::GlobalFree;
+    use windows_sys::Win32::System::Memory::{
+        GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock,
+    };
+
+    const S_OK: i32 = 0;
+    const S_FALSE: i32 = 1;
+    const E_NOINTERFACE: i32 = 0x8000_4002u32 as i32;
+    const E_NOTIMPL: i32 = 0x8000_4001u32 as i32;
+    const E_INVALIDARG: i32 = 0x8007_0057u32 as i32;
+    const E_OUTOFMEMORY: i32 = 0x8007_000Eu32 as i32;
+    const DV_E_FORMATETC: i32 = 0x8004_0064u32 as i32;
+    const OLE_E_ADVISENOTSUPPORTED: i32 = 0x8004_0003u32 as i32;
+    const DRAGDROP_S_DROP: i32 = 0x0004_0100;
+    const DRAGDROP_S_CANCEL: i32 = 0x0004_0101;
+    const DRAGDROP_S_USEDEFAULTCURSORS: i32 = 0x0004_0102;
+    const DROPEFFECT_COPY: u32 = 1;
+    const MK_LBUTTON: u32 = 0x0001;
+    const CF_UNICODETEXT: u16 = 13;
+    const CF_HDROP: u16 = 15;
+    const DVASPECT_CONTENT: u32 = 1;
+    const TYMED_HGLOBAL: u32 = 1;
+
+    #[repr(C)]
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+
+    const IID_IUNKNOWN: Guid = Guid {
+        data1: 0x0000_0000,
+        data2: 0x0000,
+        data3: 0x0000,
+        data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
+    const IID_IDROPSOURCE: Guid = Guid {
+        data1: 0x0000_0121,
+        data2: 0x0000,
+        data3: 0x0000,
+        data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
+    const IID_IDATAOBJECT: Guid = Guid {
+        data1: 0x0000_010E,
+        data2: 0x0000,
+        data3: 0x0000,
+        data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
+    const IID_IENUMFORMATETC: Guid = Guid {
+        data1: 0x0000_0103,
+        data2: 0x0000,
+        data3: 0x0000,
+        data4: [0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46],
+    };
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    struct FormatEtc {
+        cf_format: u16,
+        ptd: *mut c_void,
+        dw_aspect: u32,
+        lindex: i32,
+        tymed: u32,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct StgMedium {
+        tymed: u32,
+        hglobal: *mut c_void,
+        punk_for_release: *mut c_void,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct DropFilesHeader {
+        p_files: u32,
+        pt_x: i32,
+        pt_y: i32,
+        f_nc: i32,
+        f_wide: i32,
+    }
+
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn OleInitialize(pv_reserved: *const c_void) -> i32;
+        fn OleUninitialize();
+        fn DoDragDrop(
+            data_obj: *mut c_void,
+            drop_source: *mut c_void,
+            ok_effects: u32,
+            effect: *mut u32,
+        ) -> i32;
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct DropSourceVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut DropSource, *const Guid, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut DropSource) -> u32,
+        release: unsafe extern "system" fn(*mut DropSource) -> u32,
+        query_continue_drag: unsafe extern "system" fn(*mut DropSource, i32, u32) -> i32,
+        give_feedback: unsafe extern "system" fn(*mut DropSource, u32) -> i32,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct DropSource {
+        vtbl: *const DropSourceVtbl,
+        refs: AtomicU32,
+    }
+
+    unsafe extern "system" fn ds_qi(
+        this: *mut DropSource,
+        riid: *const Guid,
+        out: *mut *mut c_void,
+    ) -> i32 {
+        if out.is_null() || riid.is_null() {
+            return E_INVALIDARG;
+        }
+        let iid = unsafe { *riid };
+        if iid == IID_IUNKNOWN || iid == IID_IDROPSOURCE {
+            unsafe {
+                (*this).refs.fetch_add(1, Ordering::Relaxed);
+                *out = this.cast();
+            }
+            S_OK
+        } else {
+            unsafe { *out = null_mut() };
+            E_NOINTERFACE
+        }
+    }
+    unsafe extern "system" fn ds_add_ref(this: *mut DropSource) -> u32 {
+        unsafe { (*this).refs.fetch_add(1, Ordering::Relaxed) + 1 }
+    }
+    unsafe extern "system" fn ds_release(this: *mut DropSource) -> u32 {
+        let prev = unsafe { (*this).refs.fetch_sub(1, Ordering::AcqRel) };
+        if prev == 1 {
+            drop(unsafe { Box::from_raw(this) });
+        }
+        prev - 1
+    }
+    unsafe extern "system" fn ds_query_continue(
+        _this: *mut DropSource,
+        escape_pressed: i32,
+        key_state: u32,
+    ) -> i32 {
+        if escape_pressed != 0 {
+            DRAGDROP_S_CANCEL
+        } else if (key_state & MK_LBUTTON) == 0 {
+            DRAGDROP_S_DROP
+        } else {
+            S_OK
+        }
+    }
+    unsafe extern "system" fn ds_give_feedback(_this: *mut DropSource, _effect: u32) -> i32 {
+        DRAGDROP_S_USEDEFAULTCURSORS
+    }
+
+    static DROP_SOURCE_VTBL: DropSourceVtbl = DropSourceVtbl {
+        query_interface: ds_qi,
+        add_ref: ds_add_ref,
+        release: ds_release,
+        query_continue_drag: ds_query_continue,
+        give_feedback: ds_give_feedback,
+    };
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct EnumFormatEtcVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut EnumFormatEtc, *const Guid, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut EnumFormatEtc) -> u32,
+        release: unsafe extern "system" fn(*mut EnumFormatEtc) -> u32,
+        next: unsafe extern "system" fn(*mut EnumFormatEtc, u32, *mut FormatEtc, *mut u32) -> i32,
+        skip: unsafe extern "system" fn(*mut EnumFormatEtc, u32) -> i32,
+        reset: unsafe extern "system" fn(*mut EnumFormatEtc) -> i32,
+        clone: unsafe extern "system" fn(*mut EnumFormatEtc, *mut *mut c_void) -> i32,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct EnumFormatEtc {
+        vtbl: *const EnumFormatEtcVtbl,
+        refs: AtomicU32,
+        fmt: FormatEtc,
+        index: AtomicU32,
+    }
+
+    unsafe extern "system" fn ef_qi(
+        this: *mut EnumFormatEtc,
+        riid: *const Guid,
+        out: *mut *mut c_void,
+    ) -> i32 {
+        if out.is_null() || riid.is_null() {
+            return E_INVALIDARG;
+        }
+        let iid = unsafe { *riid };
+        if iid == IID_IUNKNOWN || iid == IID_IENUMFORMATETC {
+            unsafe {
+                (*this).refs.fetch_add(1, Ordering::Relaxed);
+                *out = this.cast();
+            }
+            S_OK
+        } else {
+            unsafe { *out = null_mut() };
+            E_NOINTERFACE
+        }
+    }
+    unsafe extern "system" fn ef_add_ref(this: *mut EnumFormatEtc) -> u32 {
+        unsafe { (*this).refs.fetch_add(1, Ordering::Relaxed) + 1 }
+    }
+    unsafe extern "system" fn ef_release(this: *mut EnumFormatEtc) -> u32 {
+        let prev = unsafe { (*this).refs.fetch_sub(1, Ordering::AcqRel) };
+        if prev == 1 {
+            drop(unsafe { Box::from_raw(this) });
+        }
+        prev - 1
+    }
+    unsafe extern "system" fn ef_next(
+        this: *mut EnumFormatEtc,
+        celt: u32,
+        rgelt: *mut FormatEtc,
+        fetched: *mut u32,
+    ) -> i32 {
+        if rgelt.is_null() {
+            return E_INVALIDARG;
+        }
+        let idx = unsafe { (*this).index.load(Ordering::Relaxed) };
+        if celt > 0 && idx == 0 {
+            unsafe {
+                *rgelt = (*this).fmt;
+                (*this).index.store(1, Ordering::Relaxed);
+                if !fetched.is_null() {
+                    *fetched = 1;
+                }
+            }
+            if celt == 1 { S_OK } else { S_FALSE }
+        } else {
+            if !fetched.is_null() {
+                unsafe { *fetched = 0 };
+            }
+            S_FALSE
+        }
+    }
+    unsafe extern "system" fn ef_skip(this: *mut EnumFormatEtc, celt: u32) -> i32 {
+        let prev = unsafe { (*this).index.load(Ordering::Relaxed) };
+        let next = prev.saturating_add(celt);
+        unsafe { (*this).index.store(next.min(1), Ordering::Relaxed) };
+        if next <= 1 { S_OK } else { S_FALSE }
+    }
+    unsafe extern "system" fn ef_reset(this: *mut EnumFormatEtc) -> i32 {
+        unsafe { (*this).index.store(0, Ordering::Relaxed) };
+        S_OK
+    }
+    unsafe extern "system" fn ef_clone(this: *mut EnumFormatEtc, out: *mut *mut c_void) -> i32 {
+        if out.is_null() {
+            return E_INVALIDARG;
+        }
+        let cloned = Box::new(EnumFormatEtc {
+            vtbl: &ENUM_FORMAT_ETC_VTBL,
+            refs: AtomicU32::new(1),
+            fmt: unsafe { (*this).fmt },
+            index: AtomicU32::new(unsafe { (*this).index.load(Ordering::Relaxed) }),
+        });
+        unsafe { *out = Box::into_raw(cloned).cast() };
+        S_OK
+    }
+
+    static ENUM_FORMAT_ETC_VTBL: EnumFormatEtcVtbl = EnumFormatEtcVtbl {
+        query_interface: ef_qi,
+        add_ref: ef_add_ref,
+        release: ef_release,
+        next: ef_next,
+        skip: ef_skip,
+        reset: ef_reset,
+        clone: ef_clone,
+    };
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct DataObjectVtbl {
+        query_interface:
+            unsafe extern "system" fn(*mut DataObject, *const Guid, *mut *mut c_void) -> i32,
+        add_ref: unsafe extern "system" fn(*mut DataObject) -> u32,
+        release: unsafe extern "system" fn(*mut DataObject) -> u32,
+        get_data:
+            unsafe extern "system" fn(*mut DataObject, *const FormatEtc, *mut StgMedium) -> i32,
+        get_data_here:
+            unsafe extern "system" fn(*mut DataObject, *const FormatEtc, *mut StgMedium) -> i32,
+        query_get_data: unsafe extern "system" fn(*mut DataObject, *const FormatEtc) -> i32,
+        get_canonical_format_etc:
+            unsafe extern "system" fn(*mut DataObject, *const FormatEtc, *mut FormatEtc) -> i32,
+        set_data: unsafe extern "system" fn(
+            *mut DataObject,
+            *const FormatEtc,
+            *const StgMedium,
+            i32,
+        ) -> i32,
+        enum_format_etc: unsafe extern "system" fn(*mut DataObject, u32, *mut *mut c_void) -> i32,
+        d_advise: unsafe extern "system" fn(
+            *mut DataObject,
+            *const FormatEtc,
+            u32,
+            *mut c_void,
+            *mut u32,
+        ) -> i32,
+        d_unadvise: unsafe extern "system" fn(*mut DataObject, u32) -> i32,
+        enum_d_advise: unsafe extern "system" fn(*mut DataObject, *mut *mut c_void) -> i32,
+    }
+
+    #[allow(dead_code)]
+    #[repr(C)]
+    struct DataObject {
+        vtbl: *const DataObjectVtbl,
+        refs: AtomicU32,
+        cf_format: u16,
+        bytes: Vec<u8>,
+    }
+
+    fn alloc_hglobal(bytes: &[u8]) -> Option<*mut c_void> {
+        let hmem = unsafe { GlobalAlloc(GMEM_MOVEABLE, bytes.len()) };
+        if hmem.is_null() {
+            return None;
+        }
+        let ptr = unsafe { GlobalLock(hmem) };
+        if ptr.is_null() {
+            unsafe { GlobalFree(hmem) };
+            return None;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
+            GlobalUnlock(hmem);
+        }
+        Some(hmem)
+    }
+
+    unsafe extern "system" fn do_qi(
+        this: *mut DataObject,
+        riid: *const Guid,
+        out: *mut *mut c_void,
+    ) -> i32 {
+        if out.is_null() || riid.is_null() {
+            return E_INVALIDARG;
+        }
+        let iid = unsafe { *riid };
+        if iid == IID_IUNKNOWN || iid == IID_IDATAOBJECT {
+            unsafe {
+                (*this).refs.fetch_add(1, Ordering::Relaxed);
+                *out = this.cast();
+            }
+            S_OK
+        } else {
+            unsafe { *out = null_mut() };
+            E_NOINTERFACE
+        }
+    }
+    unsafe extern "system" fn do_add_ref(this: *mut DataObject) -> u32 {
+        unsafe { (*this).refs.fetch_add(1, Ordering::Relaxed) + 1 }
+    }
+    unsafe extern "system" fn do_release(this: *mut DataObject) -> u32 {
+        let prev = unsafe { (*this).refs.fetch_sub(1, Ordering::AcqRel) };
+        if prev == 1 {
+            drop(unsafe { Box::from_raw(this) });
+        }
+        prev - 1
+    }
+    unsafe extern "system" fn do_query_get_data(
+        this: *mut DataObject,
+        fmt: *const FormatEtc,
+    ) -> i32 {
+        if fmt.is_null() {
+            return E_INVALIDARG;
+        }
+        let f = unsafe { *fmt };
+        if f.cf_format == unsafe { (*this).cf_format }
+            && (f.tymed & TYMED_HGLOBAL) != 0
+            && (f.dw_aspect == DVASPECT_CONTENT || f.dw_aspect == 0)
+        {
+            S_OK
+        } else {
+            DV_E_FORMATETC
+        }
+    }
+    unsafe extern "system" fn do_get_data(
+        this: *mut DataObject,
+        fmt: *const FormatEtc,
+        medium: *mut StgMedium,
+    ) -> i32 {
+        if medium.is_null() {
+            return E_INVALIDARG;
+        }
+        let check = unsafe { do_query_get_data(this, fmt) };
+        if check != S_OK {
+            return check;
+        }
+        let Some(hmem) = alloc_hglobal(unsafe { &(*this).bytes }) else {
+            return E_OUTOFMEMORY;
+        };
+        unsafe {
+            (*medium).tymed = TYMED_HGLOBAL;
+            (*medium).hglobal = hmem;
+            (*medium).punk_for_release = null_mut();
+        }
+        S_OK
+    }
+    unsafe extern "system" fn do_get_data_here(
+        _this: *mut DataObject,
+        _fmt: *const FormatEtc,
+        _medium: *mut StgMedium,
+    ) -> i32 {
+        E_NOTIMPL
+    }
+    unsafe extern "system" fn do_canonical(
+        _this: *mut DataObject,
+        in_fmt: *const FormatEtc,
+        out_fmt: *mut FormatEtc,
+    ) -> i32 {
+        if !out_fmt.is_null() {
+            unsafe {
+                if !in_fmt.is_null() {
+                    *out_fmt = *in_fmt;
+                }
+                (*out_fmt).ptd = null_mut();
+            }
+        }
+        0x0004_0130 // DATA_S_SAMEFORMATETC
+    }
+    unsafe extern "system" fn do_set_data(
+        _this: *mut DataObject,
+        _fmt: *const FormatEtc,
+        _medium: *const StgMedium,
+        _release: i32,
+    ) -> i32 {
+        E_NOTIMPL
+    }
+    unsafe extern "system" fn do_enum_format_etc(
+        this: *mut DataObject,
+        direction: u32,
+        out: *mut *mut c_void,
+    ) -> i32 {
+        if out.is_null() {
+            return E_INVALIDARG;
+        }
+        if direction != 1 {
+            // DATADIR_GET = 1
+            unsafe { *out = null_mut() };
+            return E_NOTIMPL;
+        }
+        let enumerator = Box::new(EnumFormatEtc {
+            vtbl: &ENUM_FORMAT_ETC_VTBL,
+            refs: AtomicU32::new(1),
+            fmt: FormatEtc {
+                cf_format: unsafe { (*this).cf_format },
+                ptd: null_mut(),
+                dw_aspect: DVASPECT_CONTENT,
+                lindex: -1,
+                tymed: TYMED_HGLOBAL,
+            },
+            index: AtomicU32::new(0),
+        });
+        unsafe { *out = Box::into_raw(enumerator).cast() };
+        S_OK
+    }
+    unsafe extern "system" fn do_d_advise(
+        _this: *mut DataObject,
+        _fmt: *const FormatEtc,
+        _advf: u32,
+        _sink: *mut c_void,
+        _conn: *mut u32,
+    ) -> i32 {
+        OLE_E_ADVISENOTSUPPORTED
+    }
+    unsafe extern "system" fn do_d_unadvise(_this: *mut DataObject, _conn: u32) -> i32 {
+        OLE_E_ADVISENOTSUPPORTED
+    }
+    unsafe extern "system" fn do_enum_d_advise(
+        _this: *mut DataObject,
+        out: *mut *mut c_void,
+    ) -> i32 {
+        if !out.is_null() {
+            unsafe { *out = null_mut() };
+        }
+        OLE_E_ADVISENOTSUPPORTED
+    }
+
+    static DATA_OBJECT_VTBL: DataObjectVtbl = DataObjectVtbl {
+        query_interface: do_qi,
+        add_ref: do_add_ref,
+        release: do_release,
+        get_data: do_get_data,
+        get_data_here: do_get_data_here,
+        query_get_data: do_query_get_data,
+        get_canonical_format_etc: do_canonical,
+        set_data: do_set_data,
+        enum_format_etc: do_enum_format_etc,
+        d_advise: do_d_advise,
+        d_unadvise: do_d_unadvise,
+        enum_d_advise: do_enum_d_advise,
+    };
+
+    fn build_hdrop_bytes(paths: &[PathBuf]) -> Vec<u8> {
+        let header = DropFilesHeader {
+            p_files: std::mem::size_of::<DropFilesHeader>() as u32,
+            pt_x: 0,
+            pt_y: 0,
+            f_nc: 0,
+            f_wide: 1,
+        };
+        let mut bytes = Vec::new();
+        let hdr_slice = unsafe {
+            std::slice::from_raw_parts(
+                (&header as *const DropFilesHeader).cast::<u8>(),
+                std::mem::size_of::<DropFilesHeader>(),
+            )
+        };
+        bytes.extend_from_slice(hdr_slice);
+        for path in paths {
+            for unit in path.as_os_str().encode_wide() {
+                bytes.extend_from_slice(&unit.to_le_bytes());
+            }
+            bytes.extend_from_slice(&0u16.to_le_bytes());
+        }
+        bytes.extend_from_slice(&0u16.to_le_bytes());
+        bytes
+    }
+
+    pub fn start_external_drag(payload: &ExternalDragPayload) -> Result<(), String> {
+        let (cf_format, bytes) = match payload {
+            ExternalDragPayload::Text(text) => {
+                if text.is_empty() {
+                    return Err("没有可拖出的文本内容".into());
+                }
+                let mut buf = Vec::with_capacity((text.len() + 1) * 2);
+                for unit in text.encode_utf16() {
+                    buf.extend_from_slice(&unit.to_le_bytes());
+                }
+                buf.extend_from_slice(&0u16.to_le_bytes());
+                (CF_UNICODETEXT, buf)
+            }
+            ExternalDragPayload::Files(paths) | ExternalDragPayload::ImageFiles(paths) => {
+                if paths.is_empty() {
+                    return Err("没有可拖出的有效文件".into());
+                }
+                (CF_HDROP, build_hdrop_bytes(paths))
+            }
+        };
+
+        let ole_hr = unsafe { OleInitialize(null()) };
+        let drop_source = Box::into_raw(Box::new(DropSource {
+            vtbl: &DROP_SOURCE_VTBL,
+            refs: AtomicU32::new(1),
+        }));
+        let data_object = Box::into_raw(Box::new(DataObject {
+            vtbl: &DATA_OBJECT_VTBL,
+            refs: AtomicU32::new(1),
+            cf_format,
+            bytes,
+        }));
+        let mut effect = 0u32;
+        unsafe {
+            let _ = DoDragDrop(
+                data_object.cast(),
+                drop_source.cast(),
+                DROPEFFECT_COPY,
+                &mut effect,
+            );
+            do_release(data_object);
+            ds_release(drop_source);
+            if ole_hr == S_OK || ole_hr == S_FALSE {
+                OleUninitialize();
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn start_external_drag(payload: &crate::platform::ExternalDragPayload) -> Result<(), String> {
+    drag_out::start_external_drag(payload)
+}
+
 pub fn autostart_entry_needs_refresh(expected_app_path: &str, autostart_arg: &str) -> bool {
     let expected_cmd = format!("{expected_app_path} {autostart_arg}");
     let subkey: Vec<u16> = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"

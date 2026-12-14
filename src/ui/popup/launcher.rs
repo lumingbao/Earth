@@ -64,7 +64,7 @@ pub fn render_popup_view(
     ui.add_space(5.0);
 
     // Filter Capsules + Collections
-    render_filter_strip(ui, collections, state, palette);
+    render_filter_strip(ui, collections, state, palette, &mut actions);
     ui.add_space(5.0);
 
     // Optional macOS accessibility / status banner (auto-dismisses after 3s; also closable manually)
@@ -424,6 +424,48 @@ pub fn render_popup_view(
 
     if state.show_about_modal {
         render_about_overlay(ctx, state, palette);
+    }
+
+    // Floating drag ghost & external drag-out handoff when pointer leaves the window
+    if let Some(drag) = state.active_item_drag.as_mut() {
+        let (pointer_pos, primary_down, any_released) = ctx.input(|i| {
+            (
+                i.pointer.latest_pos(),
+                i.pointer.primary_down(),
+                i.pointer.any_released(),
+            )
+        });
+        let content_rect = ctx.content_rect();
+        if let Some(pos) = pointer_pos {
+            let outside = !content_rect.shrink(3.0).contains(pos);
+            if outside && !drag.os_drag_dispatched && primary_down {
+                drag.os_drag_dispatched = true;
+                actions.push(PopupAction::StartExternalDrag(drag.ids.clone()));
+                ctx.stop_dragging();
+                state.active_item_drag = None;
+            } else if primary_down {
+                let layer_id = egui::LayerId::new(
+                    egui::Order::Tooltip,
+                    egui::Id::NULL.with("earth_drag_ghost"),
+                );
+                let painter = ctx.layer_painter(layer_id);
+                let galley = ctx.fonts_mut(|f| {
+                    f.layout_no_wrap(
+                        drag.label.clone(),
+                        FontId::proportional(11.5),
+                        palette.on_accent,
+                    )
+                });
+                let pill_size = vec2(galley.size().x + 20.0, galley.size().y + 10.0);
+                let pill_rect = egui::Rect::from_min_size(pos + vec2(12.0, 10.0), pill_size);
+                painter.rect_filled(pill_rect, CornerRadius::same(255), palette.accent);
+                painter.galley(pill_rect.min + vec2(10.0, 5.0), galley, palette.on_accent);
+                ctx.request_repaint();
+            }
+        }
+        if any_released || !primary_down {
+            state.active_item_drag = None;
+        }
     }
 
     actions

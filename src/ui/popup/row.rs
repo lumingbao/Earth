@@ -56,6 +56,23 @@ pub(super) fn render_item_row(
                     .rect_filled(bar, CornerRadius::same(2), palette.accent);
             }
 
+            if settings.sort_order == SortOrder::Manual {
+                let (grip_rect, _) = ui.allocate_exact_size(vec2(10.0, 14.0), Sense::hover());
+                let painter = ui.painter();
+                let dot_color = if highlighted {
+                    palette.accent_text
+                } else {
+                    palette.text_muted
+                };
+                for row in 0..3 {
+                    for col in 0..2 {
+                        let cx = grip_rect.min.x + 2.5 + col as f32 * 4.5;
+                        let cy = grip_rect.min.y + 2.5 + row as f32 * 4.5;
+                        painter.circle_filled(pos2(cx, cy), 1.15, dot_color);
+                    }
+                }
+            }
+
             if multi_mode {
                 let (chk_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
                 let painter = ui.painter();
@@ -303,13 +320,76 @@ pub(super) fn render_item_row(
         });
     });
 
-    let resp = inner
-        .response
-        .interact(Sense::click())
-        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let click_mods = ui.ctx().input(|i| i.modifiers);
+    let item_drag_enabled = settings.row_drag_behavior == RowDragBehavior::DragItem
+        || settings.sort_order == SortOrder::Manual
+        || click_mods.alt;
+    let sense = if item_drag_enabled {
+        Sense::click_and_drag()
+    } else {
+        Sense::click()
+    };
+    let resp =
+        inner
+            .response
+            .interact(sense)
+            .on_hover_cursor(if state.active_item_drag.is_some() {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::PointingHand
+            });
     let pointer_in_row = resp.hovered() || ui.rect_contains_pointer(resp.rect);
     if pointer_in_row {
-        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        ui.ctx()
+            .set_cursor_icon(if state.active_item_drag.is_some() {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::PointingHand
+            });
+    }
+
+    if item_drag_enabled && resp.drag_started_by(egui::PointerButton::Primary) {
+        let ids = if state.is_multi_select() && state.selected_ids.contains(&item.id) {
+            state.ordered_selected_ids(all_results)
+        } else {
+            vec![item.id]
+        };
+        let uniform_pinned = if ids.len() == 1 {
+            Some(item.pinned)
+        } else {
+            let first = all_results
+                .iter()
+                .find(|r| r.item.id == ids[0])
+                .map(|r| r.item.pinned);
+            let all_same = first.is_some_and(|p| {
+                ids.iter().all(|id| {
+                    all_results
+                        .iter()
+                        .find(|r| r.item.id == *id)
+                        .is_some_and(|r| r.item.pinned == p)
+                })
+            });
+            all_same.then_some(first.unwrap_or(false))
+        };
+        let label = if ids.len() > 1 {
+            let count_s = ids.len().to_string();
+            tf("drag.multi_label", &[("count", &count_s)])
+        } else if is_masked(item, settings.enable_privacy_masking, state) {
+            format!(
+                "🔒 {}",
+                item.sensitive_label
+                    .as_deref()
+                    .unwrap_or(t("list.sensitive_fallback"))
+            )
+        } else {
+            truncate_chars(&item.summary_line(28), 24)
+        };
+        state.active_item_drag = Some(ActiveItemDrag {
+            ids,
+            uniform_pinned,
+            label,
+            os_drag_dispatched: false,
+        });
     }
     let border_stroke = if highlighted {
         let blend = if selected && state.external_selection_bar {
@@ -335,7 +415,6 @@ pub(super) fn render_item_row(
         egui::StrokeKind::Inside,
     );
 
-    let click_mods = ui.ctx().input(|i| i.modifiers);
     if resp.clicked() && (click_mods.command || click_mods.ctrl) {
         state.toggle_multi_select(item.id);
         state.selection_changed_at = Instant::now();

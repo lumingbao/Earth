@@ -381,15 +381,25 @@ impl Storage {
             let collection = item
                 .collection_id
                 .and_then(|id| collection_ids.get(&id).copied());
+            let manual_order = if item.manual_order > 0.0 && item.manual_order.is_finite() {
+                item.manual_order
+            } else {
+                tx.query_row(
+                    "SELECT COALESCE(MAX(manual_order), 0.0) + 1000.0 FROM items",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap_or(1000.0)
+            };
             tx.execute(
                 "INSERT INTO items (
                     content_hash, kind, text_content, html_content, rtf_content,
                     image_path, thumb_path, image_width, image_height,
                     files_json, byte_size, source_app, source_bundle_id,
                     pinned, collection_id, first_copied_at, last_copied_at,
-                    copy_count, sensitive_label, detected_color, is_url, note
+                    copy_count, sensitive_label, detected_color, is_url, note, manual_order
                  ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                           ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+                           ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23)",
                 params![
                     item.content_hash,
                     item.kind.as_str(),
@@ -413,6 +423,7 @@ impl Storage {
                     color,
                     item.is_url,
                     item.note,
+                    manual_order,
                 ],
             )
             .map_err(|e| format!("导入记录失败: {e}"))?;

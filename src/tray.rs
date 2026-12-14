@@ -696,6 +696,7 @@ mod tests {
             is_url: false,
             note: None,
             text_truncated: false,
+            manual_order: 0.0,
             has_rich_text: false,
         };
 

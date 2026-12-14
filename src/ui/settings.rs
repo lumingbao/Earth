@@ -5,7 +5,8 @@ use crate::hotkey::{
 use crate::i18n::{AppLanguage, t, tf};
 use crate::model::{
     AppSettings, AppearancePreset, Collection, CopyTriggerMode, MatchHighlight, PinPosition,
-    PopupPosition, SearchBoxVisibility, SearchMode, SortOrder, ThemeMode, UiDensity, format_bytes,
+    PopupPosition, RowDragBehavior, SearchBoxVisibility, SearchMode, SortOrder, ThemeMode,
+    UiDensity, format_bytes,
 };
 use crate::platform::{self, NativeShortcutEvent};
 use crate::ui::theme::{
@@ -661,6 +662,28 @@ fn render_general_tab(
 
         ui.add_space(4.0);
         control_row(ui, |ui| {
+            ui.label(t("settings.general.row_drag"));
+            egui::ComboBox::from_id_salt("row_drag_behavior_combo")
+                .selected_text(settings.row_drag_behavior.label())
+                .show_ui(ui, |ui| {
+                    for mode in [RowDragBehavior::MoveWindow, RowDragBehavior::DragItem] {
+                        if ui
+                            .selectable_value(&mut settings.row_drag_behavior, mode, mode.label())
+                            .changed()
+                        {
+                            actions.push(SettingsAction::SettingsChanged);
+                        }
+                    }
+                });
+        });
+        ui.label(
+            RichText::new(t("settings.general.row_drag_hint"))
+                .size(11.0)
+                .color(palette.text_muted),
+        );
+
+        ui.add_space(4.0);
+        control_row(ui, |ui| {
             ui.label(t("settings.general.search_mode"));
             egui::ComboBox::from_id_salt("search_mode_combo")
                 .selected_text(settings.search_mode.label())
@@ -1020,6 +1043,7 @@ fn render_storage_tab(
                         SortOrder::LastCopiedAt,
                         SortOrder::FirstCopiedAt,
                         SortOrder::CopyCount,
+                        SortOrder::Manual,
                     ] {
                         if ui
                             .selectable_value(&mut settings.sort_order, order, order.label())

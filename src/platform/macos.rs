@@ -685,6 +685,223 @@ pub fn available_system_fonts() -> crate::platform::AvailableSystemFonts {
     AvailableSystemFonts { ui, monospace }
 }
 
+mod drag_out {
+    use crate::platform::ExternalDragPayload;
+    use objc2::rc::{Allocated, Retained};
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
+    use objc2_app_kit::{NSApplication, NSEvent, NSWorkspace};
+    use objc2_foundation::{
+        NSArray, NSData, NSObject, NSObjectProtocol, NSPoint, NSRect, NSSize, NSString, NSURL,
+    };
+    use std::cell::RefCell;
+
+    const NS_EVENT_TYPE_LEFT_MOUSE_DOWN: usize = 1;
+    const NS_EVENT_TYPE_LEFT_MOUSE_DRAGGED: usize = 6;
+
+    define_class!(
+        #[unsafe(super = NSObject)]
+        #[thread_kind = MainThreadOnly]
+        struct EarthDragSource;
+
+        unsafe impl NSObjectProtocol for EarthDragSource {}
+
+        impl EarthDragSource {
+            #[unsafe(method(draggingSession:sourceOperationMaskForDraggingContext:))]
+            fn source_op_mask(&self, _session: *const AnyObject, _context: isize) -> usize {
+                1 // NSDragOperationCopy
+            }
+        }
+    );
+
+    thread_local! {
+        static DRAG_SOURCE: RefCell<Option<Retained<EarthDragSource>>> = const { RefCell::new(None) };
+    }
+
+    fn shared_drag_source(mtm: MainThreadMarker) -> Retained<EarthDragSource> {
+        DRAG_SOURCE.with(|slot| {
+            let mut borrow = slot.borrow_mut();
+            if let Some(existing) = borrow.as_ref() {
+                return existing.clone();
+            }
+            let allocated = EarthDragSource::alloc(mtm).set_ivars(());
+            let source: Retained<EarthDragSource> = unsafe { msg_send![super(allocated), init] };
+            *borrow = Some(source.clone());
+            source
+        })
+    }
+
+    pub fn start_external_drag(payload: &ExternalDragPayload) -> Result<(), String> {
+        let mtm = MainThreadMarker::new().ok_or("系统拖拽须在主线程发起")?;
+        let app = NSApplication::sharedApplication(mtm);
+        let Some(window) = app.keyWindow().or_else(|| app.mainWindow()) else {
+            return Err("未找到活动窗口".into());
+        };
+        let Some(content_view) = window.contentView() else {
+            return Err("窗口缺少内容视图".into());
+        };
+
+        // AppKit requires a mouse-down or mouse-dragged NSEvent for beginDraggingSessionWithItems.
+        let drag_event: Retained<AnyObject> = if let Some(ev) = app.currentEvent()
+            && matches!(
+                unsafe {
+                    let kind: usize = msg_send![&*ev, type];
+                    kind
+                },
+                NS_EVENT_TYPE_LEFT_MOUSE_DOWN | NS_EVENT_TYPE_LEFT_MOUSE_DRAGGED
+            ) {
+            unsafe { Retained::cast_unchecked(ev) }
+        } else {
+            let screen_pt = NSEvent::mouseLocation();
+            let screen_rect = NSRect::new(screen_pt, NSSize::new(0.0, 0.0));
+            let win_rect: NSRect =
+                unsafe { msg_send![&*window, convertRectFromScreen: screen_rect] };
+            let win_num: isize = unsafe { msg_send![&*window, windowNumber] };
+            let event_cls = AnyClass::get(c"NSEvent").ok_or("无法加载 NSEvent")?;
+            let synth: Option<Retained<AnyObject>> = unsafe {
+                msg_send![
+                    event_cls,
+                    mouseEventWithType: NS_EVENT_TYPE_LEFT_MOUSE_DRAGGED,
+                    location: win_rect.origin,
+                    modifierFlags: 0usize,
+                    timestamp: 0.0f64,
+                    windowNumber: win_num,
+                    context: std::ptr::null::<AnyObject>(),
+                    eventNumber: 0isize,
+                    clickCount: 1isize,
+                    pressure: 1.0f32
+                ]
+            };
+            synth.ok_or("未获取到当前鼠标拖拽事件")?
+        };
+
+        let dragging_item_cls =
+            AnyClass::get(c"NSDraggingItem").ok_or("无法加载 NSDraggingItem")?;
+        let pb_item_cls = AnyClass::get(c"NSPasteboardItem").ok_or("无法加载 NSPasteboardItem")?;
+        let ns_image_cls = AnyClass::get(c"NSImage").ok_or("无法加载 NSImage")?;
+
+        let win_pt: NSPoint = unsafe { msg_send![&*drag_event, locationInWindow] };
+        let view_pt: NSPoint = unsafe {
+            msg_send![
+                &*content_view,
+                convertPoint: win_pt,
+                fromView: std::ptr::null::<AnyObject>()
+            ]
+        };
+        let default_frame = NSRect::new(
+            NSPoint::new(view_pt.x - 16.0, view_pt.y - 16.0),
+            NSSize::new(32.0, 32.0),
+        );
+
+        let make_blank_image = || -> Retained<AnyObject> {
+            unsafe {
+                let raw: Allocated<AnyObject> = msg_send![ns_image_cls, alloc];
+                msg_send![raw, initWithSize: NSSize::new(32.0, 32.0)]
+            }
+        };
+
+        let mut drag_items: Vec<Retained<AnyObject>> = Vec::new();
+        match payload {
+            ExternalDragPayload::Text(text) => {
+                if text.is_empty() {
+                    return Err("没有可拖出的文本内容".into());
+                }
+                let pb_item: Retained<AnyObject> = unsafe { msg_send![pb_item_cls, new] };
+                let ns_text = NSString::from_str(text);
+                let uti = NSString::from_str("public.utf8-plain-text");
+                let _: bool = unsafe { msg_send![&*pb_item, setString: &*ns_text, forType: &*uti] };
+                let drag_item: Retained<AnyObject> = unsafe {
+                    let raw: Allocated<AnyObject> = msg_send![dragging_item_cls, alloc];
+                    msg_send![raw, initWithPasteboardWriter: &*pb_item]
+                };
+                let img = make_blank_image();
+                let _: () = unsafe {
+                    msg_send![&*drag_item, setDraggingFrame: default_frame, contents: &*img]
+                };
+                drag_items.push(drag_item);
+            }
+            ExternalDragPayload::Files(paths) => {
+                let workspace = NSWorkspace::sharedWorkspace();
+                for path in paths {
+                    let ns_path = NSString::from_str(&path.to_string_lossy());
+                    let url = NSURL::fileURLWithPath(&ns_path);
+                    let drag_item: Retained<AnyObject> = unsafe {
+                        let raw: Allocated<AnyObject> = msg_send![dragging_item_cls, alloc];
+                        msg_send![raw, initWithPasteboardWriter: &*url]
+                    };
+                    let icon: Option<Retained<AnyObject>> =
+                        unsafe { msg_send![&*workspace, iconForFile: &*ns_path] };
+                    let img = icon.unwrap_or_else(make_blank_image);
+                    let _: () = unsafe {
+                        msg_send![&*drag_item, setDraggingFrame: default_frame, contents: &*img]
+                    };
+                    drag_items.push(drag_item);
+                }
+            }
+            ExternalDragPayload::ImageFiles(paths) => {
+                let file_url_uti = NSString::from_str("public.file-url");
+                let png_uti = NSString::from_str("public.png");
+                for path in paths {
+                    let ns_path = NSString::from_str(&path.to_string_lossy());
+                    let url = NSURL::fileURLWithPath(&ns_path);
+                    let pb_item: Retained<AnyObject> = unsafe { msg_send![pb_item_cls, new] };
+                    if let Some(abs) = url.absoluteString() {
+                        let _: bool = unsafe {
+                            msg_send![&*pb_item, setString: &*abs, forType: &*file_url_uti]
+                        };
+                    }
+                    if let Ok(bytes) = std::fs::read(path) {
+                        let data = NSData::with_bytes(&bytes);
+                        let _: bool =
+                            unsafe { msg_send![&*pb_item, setData: &*data, forType: &*png_uti] };
+                    }
+                    let drag_item: Retained<AnyObject> = unsafe {
+                        let raw: Allocated<AnyObject> = msg_send![dragging_item_cls, alloc];
+                        msg_send![raw, initWithPasteboardWriter: &*pb_item]
+                    };
+                    let img: Option<Retained<AnyObject>> = unsafe {
+                        let raw: Allocated<AnyObject> = msg_send![ns_image_cls, alloc];
+                        msg_send![raw, initWithContentsOfFile: &*ns_path]
+                    };
+                    let img = img.unwrap_or_else(make_blank_image);
+                    let frame = NSRect::new(
+                        NSPoint::new(view_pt.x - 24.0, view_pt.y - 24.0),
+                        NSSize::new(48.0, 48.0),
+                    );
+                    let _: () =
+                        unsafe { msg_send![&*drag_item, setDraggingFrame: frame, contents: &*img] };
+                    drag_items.push(drag_item);
+                }
+            }
+        }
+
+        if drag_items.is_empty() {
+            return Err("没有可拖出的有效条目".into());
+        }
+
+        let refs: Vec<&AnyObject> = drag_items.iter().map(|it| &**it).collect();
+        let ns_array = NSArray::from_slice(&refs);
+        let source = shared_drag_source(mtm);
+        let source_obj: &AnyObject = &source;
+        let session: *mut AnyObject = unsafe {
+            msg_send![
+                &*content_view,
+                beginDraggingSessionWithItems: &*ns_array,
+                event: &*drag_event,
+                source: source_obj
+            ]
+        };
+        if session.is_null() {
+            return Err("系统未能启动拖拽会话".into());
+        }
+        Ok(())
+    }
+}
+
+pub fn start_external_drag(payload: &crate::platform::ExternalDragPayload) -> Result<(), String> {
+    drag_out::start_external_drag(payload)
+}
+
 pub fn autostart_entry_needs_refresh(expected_app_path: &str, autostart_arg: &str) -> bool {
     let Some(base_dirs) = directories::BaseDirs::new() else {
         return false;

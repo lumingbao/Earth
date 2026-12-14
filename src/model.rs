@@ -89,6 +89,8 @@ pub struct ClipItem {
     pub is_url: bool,
     #[serde(default)]
     pub note: Option<String>,
+    #[serde(default)]
+    pub manual_order: f64,
     /// Set on lightweight resident history snapshots when `text_content` was truncated in SQL.
     #[serde(skip)]
     pub text_truncated: bool,
@@ -230,6 +232,7 @@ pub enum SortOrder {
     LastCopiedAt,
     FirstCopiedAt,
     CopyCount,
+    Manual,
 }
 
 impl SortOrder {
@@ -238,6 +241,23 @@ impl SortOrder {
             SortOrder::LastCopiedAt => t("model.sort_order.last_copied"),
             SortOrder::FirstCopiedAt => t("model.sort_order.first_copied"),
             SortOrder::CopyCount => t("model.sort_order.copy_count"),
+            SortOrder::Manual => t("model.sort_order.manual"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum RowDragBehavior {
+    #[default]
+    MoveWindow,
+    DragItem,
+}
+
+impl RowDragBehavior {
+    pub fn label(&self) -> &'static str {
+        match self {
+            RowDragBehavior::MoveWindow => t("model.row_drag.move_window"),
+            RowDragBehavior::DragItem => t("model.row_drag.drag_item"),
         }
     }
 }
@@ -562,6 +582,7 @@ pub struct AppSettings {
     pub hotkey_preview: String,
     pub search_mode: SearchMode,
     pub copy_trigger_mode: CopyTriggerMode,
+    pub row_drag_behavior: RowDragBehavior,
     pub auto_paste: bool,
     pub plain_text_paste: bool,
 
@@ -626,6 +647,7 @@ impl Default for AppSettings {
             hotkey_preview,
             search_mode: SearchMode::Fuzzy,
             copy_trigger_mode: CopyTriggerMode::DoubleClick,
+            row_drag_behavior: RowDragBehavior::MoveWindow,
             auto_paste: true,
             plain_text_paste: false,
 

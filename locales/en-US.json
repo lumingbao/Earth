@@ -12,6 +12,9 @@
   "model.sort_order.last_copied": "Last Copied",
   "model.sort_order.first_copied": "First Copied",
   "model.sort_order.copy_count": "Copy Count",
+  "model.sort_order.manual": "Manual Order",
+  "model.row_drag.move_window": "Move Window",
+  "model.row_drag.drag_item": "Drag Items (Reorder / Drop / Drag Out)",
   "model.popup_pos.cursor": "At Cursor",
   "model.popup_pos.screen_center": "Screen Center",
   "model.popup_pos.window_center": "Window Center",
@@ -445,5 +448,10 @@
   "app.theme_export_ok": "✓ Exported theme to {path}",
   "app.theme_export_failed": "Theme export failed: {error}",
   "app.theme_import_ok": "✓ Imported and applied theme configuration",
-  "app.theme_import_failed": "Theme import failed: {error}"
+  "app.theme_import_failed": "Theme import failed: {error}",
+  "settings.general.row_drag": "Row drag behavior:",
+  "settings.general.row_drag_hint": "In Manual sort mode rows can always be dragged to reorder; hold Alt/Option anytime to drag items to capsules or other apps.",
+  "drag.multi_label": "{count} selected items",
+  "app.drag_out_empty": "No valid content to drag out (reveal sensitive items first)",
+  "app.drag_out_failed": "Failed to start native drag: {error}"
 }

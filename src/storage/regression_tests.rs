@@ -392,7 +392,7 @@ fn schema_migration_preserves_empty_collections_and_rejects_future_versions() {
         fs::read_dir(&dir.0)
             .unwrap()
             .flatten()
-            .any(|e| e.file_name().to_string_lossy().contains("before-v1"))
+            .any(|e| e.file_name().to_string_lossy().contains("before-v2"))
     );
     migrated
         .conn

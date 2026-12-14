@@ -21,7 +21,8 @@ use files::{
     private_file,
 };
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
+const MANUAL_ORDER_STEP: f64 = 1000.0;
 type MediaPaths = (Option<String>, Option<String>);
 
 #[derive(Debug, Clone)]
@@ -416,7 +417,7 @@ impl Storage {
         if version == SCHEMA_VERSION {
             // Fail visibly if a supposedly migrated database is incomplete.
             self.conn
-                .prepare("SELECT note FROM items LIMIT 0")
+                .prepare("SELECT note, manual_order FROM items LIMIT 0")
                 .map_err(|e| format!("数据库结构校验失败: {e}"))?;
             return Ok(());
         }
@@ -466,28 +467,57 @@ impl Storage {
                     sensitive_label TEXT,
                     detected_color TEXT,
                     is_url INTEGER NOT NULL DEFAULT 0,
-                    note TEXT
+                    note TEXT,
+                    manual_order REAL NOT NULL DEFAULT 0
                 );
                 CREATE INDEX IF NOT EXISTS idx_items_last_copied ON items(last_copied_at DESC);
                 CREATE INDEX IF NOT EXISTS idx_items_pinned ON items(pinned);",
         )
         .map_err(|e| format!("初始化数据库结构失败: {e}"))?;
 
-        let has_note = {
+        let existing_cols = {
             let mut columns = tx
                 .prepare("PRAGMA table_info(items)")
                 .map_err(|e| format!("检查数据库字段失败: {e}"))?;
-            let names = columns
+            columns
                 .query_map([], |row| row.get::<_, String>(1))
                 .map_err(|e| format!("读取数据库字段失败: {e}"))?
                 .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("读取数据库字段失败: {e}"))?;
-            names.iter().any(|name| name == "note")
+                .map_err(|e| format!("读取数据库字段失败: {e}"))?
         };
-        if !has_note {
+        if !existing_cols.iter().any(|name| name == "note") {
             tx.execute("ALTER TABLE items ADD COLUMN note TEXT", [])
                 .map_err(|e| format!("迁移备注字段失败，原数据库未修改: {e}"))?;
         }
+        if !existing_cols.iter().any(|name| name == "manual_order") {
+            tx.execute(
+                "ALTER TABLE items ADD COLUMN manual_order REAL NOT NULL DEFAULT 0",
+                [],
+            )
+            .map_err(|e| format!("迁移手动排序字段失败，原数据库未修改: {e}"))?;
+            let ids: Vec<i64> = {
+                let mut stmt = tx
+                    .prepare("SELECT id FROM items ORDER BY last_copied_at ASC, id ASC")
+                    .map_err(|e| format!("读取排序迁移记录失败: {e}"))?;
+                stmt.query_map([], |r| r.get(0))
+                    .map_err(|e| format!("读取排序迁移记录失败: {e}"))?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| format!("读取排序迁移记录失败: {e}"))?
+            };
+            for (idx, id) in ids.into_iter().enumerate() {
+                let order = ((idx + 1) as f64) * MANUAL_ORDER_STEP;
+                tx.execute(
+                    "UPDATE items SET manual_order = ?1 WHERE id = ?2",
+                    params![order, id],
+                )
+                .map_err(|e| format!("初始化手动排序失败: {e}"))?;
+            }
+        }
+        tx.execute(
+            "CREATE INDEX IF NOT EXISTS idx_items_manual_order ON items(manual_order DESC)",
+            [],
+        )
+        .map_err(|e| format!("创建手动排序索引失败: {e}"))?;
         // Only a genuinely new database receives starter collections. An empty
         // legacy table is a valid user choice and must remain empty.
         if !existing {
@@ -652,19 +682,27 @@ impl Storage {
             .detected_color
             .map(|c| format!("{},{},{},{}", c[0], c[1], c[2], c[3]));
 
+        let next_manual_order: f64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(manual_order), 0.0) + ?1 FROM items",
+                params![MANUAL_ORDER_STEP],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("计算手动排序位置失败: {e}"))?;
+
         tx.execute(
             "INSERT INTO items (
                     content_hash, kind, text_content, html_content, rtf_content,
                     image_path, thumb_path, image_width, image_height,
                     files_json, byte_size, source_app, source_bundle_id,
                     pinned, collection_id, first_copied_at, last_copied_at,
-                    copy_count, sensitive_label, detected_color, is_url
+                    copy_count, sensitive_label, detected_color, is_url, manual_order
                 ) VALUES (
                     ?1, ?2, ?3, ?4, ?5,
                     ?6, ?7, ?8, ?9,
                     ?10, ?11, ?12, ?13,
                     0, NULL, ?14, ?14,
-                    1, ?15, ?16, ?17
+                    1, ?15, ?16, ?17, ?18
                 )",
             params![
                 payload.content_hash,
@@ -684,6 +722,7 @@ impl Storage {
                 payload.sensitive_label,
                 color_str,
                 payload.is_url as i64,
+                next_manual_order,
             ],
         )
         .map_err(|e| format!("写入新剪贴板记录失败: {e}"))?;
@@ -801,7 +840,7 @@ impl Storage {
             ("text_content", "html_content, rtf_content", "0")
         };
         let sql = format!(
-            "SELECT id, content_hash, kind, {text_expr}, {rich_expr}, image_path, thumb_path, image_width, image_height, files_json, byte_size, source_app, source_bundle_id, pinned, collection_id, first_copied_at, last_copied_at, copy_count, sensitive_label, detected_color, is_url, note, {trunc_expr}, (html_content IS NOT NULL OR rtf_content IS NOT NULL) FROM items {clause}"
+            "SELECT id, content_hash, kind, {text_expr}, {rich_expr}, image_path, thumb_path, image_width, image_height, files_json, byte_size, source_app, source_bundle_id, pinned, collection_id, first_copied_at, last_copied_at, copy_count, sensitive_label, detected_color, is_url, note, manual_order, {trunc_expr}, (html_content IS NOT NULL OR rtf_content IS NOT NULL) FROM items {clause}"
         );
         let mut stmt = self
             .conn
@@ -816,8 +855,8 @@ impl Storage {
                 let files_json: String = row.get(10)?;
                 let files: Vec<FileEntry> = serde_json::from_str(&files_json).unwrap_or_default();
                 let color_str: Option<String> = row.get(20)?;
-                let text_truncated = row.get::<_, i64>(23)? != 0;
-                let has_rich_text = row.get::<_, i64>(24)? != 0;
+                let text_truncated = row.get::<_, i64>(24)? != 0;
+                let has_rich_text = row.get::<_, i64>(25)? != 0;
                 let detected_color = color_str.as_deref().and_then(parse_rgba_csv).or_else(|| {
                     (kind == ClipKind::Text && !text_truncated)
                         .then(|| text_content.as_deref().and_then(detect_color))
@@ -848,6 +887,7 @@ impl Storage {
                     detected_color,
                     is_url: row.get::<_, i64>(21)? != 0,
                     note: row.get(22)?,
+                    manual_order: row.get(23)?,
                     text_truncated,
                     has_rich_text,
                 })
@@ -1133,6 +1173,98 @@ impl Storage {
         tx.commit()
             .map_err(|e| format!("提交批量收藏更新失败: {e}"))?;
         Ok(updated)
+    }
+
+    /// Reorders `moving_ids` (preserving their relative order) immediately before or after
+    /// `target_id` inside `ordered_partition_ids` (ordered top-to-bottom, descending `manual_order`).
+    /// Updates only the moved rows via midpoint spacing, automatically re-normalizing the partition
+    /// with `MANUAL_ORDER_STEP` gaps when floating-point headroom shrinks below `1e-5`.
+    pub fn reorder_items(
+        &self,
+        moving_ids: &[i64],
+        target_id: i64,
+        place_before: bool,
+        ordered_partition_ids: &[i64],
+    ) -> Result<(), String> {
+        if moving_ids.is_empty() || moving_ids.contains(&target_id) {
+            return Ok(());
+        }
+        let moving_set: std::collections::HashSet<i64> = moving_ids.iter().copied().collect();
+        let remaining: Vec<i64> = ordered_partition_ids
+            .iter()
+            .copied()
+            .filter(|id| !moving_set.contains(id))
+            .collect();
+        let Some(target_idx) = remaining.iter().position(|&id| id == target_id) else {
+            return Ok(());
+        };
+        let insert_idx = if place_before {
+            target_idx
+        } else {
+            target_idx + 1
+        };
+
+        let tx = self.begin_write()?;
+        let read_order = |id: i64| -> Result<f64, String> {
+            tx.query_row(
+                "SELECT manual_order FROM items WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("读取手动排序位置失败: {e}"))
+        };
+
+        let above = if insert_idx > 0 {
+            Some(read_order(remaining[insert_idx - 1])?)
+        } else {
+            None
+        };
+        let below = if insert_idx < remaining.len() {
+            Some(read_order(remaining[insert_idx])?)
+        } else {
+            None
+        };
+
+        let n = moving_ids.len();
+        let can_fit = match (above, below) {
+            (Some(hi), Some(lo)) => (hi - lo) > 1e-5 * ((n + 1) as f64),
+            _ => true,
+        };
+
+        if can_fit {
+            for (idx, &id) in moving_ids.iter().enumerate() {
+                let next_order = match (above, below) {
+                    (Some(hi), Some(lo)) => {
+                        let step = (hi - lo) / ((n + 1) as f64);
+                        hi - step * ((idx + 1) as f64)
+                    }
+                    (None, Some(lo)) => lo + MANUAL_ORDER_STEP * ((n - idx) as f64),
+                    (Some(hi), None) => hi - MANUAL_ORDER_STEP * ((idx + 1) as f64),
+                    (None, None) => MANUAL_ORDER_STEP * ((n - idx) as f64),
+                };
+                tx.execute(
+                    "UPDATE items SET manual_order = ?1 WHERE id = ?2",
+                    params![next_order, id],
+                )
+                .map_err(|e| format!("更新手动排序失败: {e}"))?;
+            }
+        } else {
+            let mut new_order = Vec::with_capacity(remaining.len() + n);
+            new_order.extend_from_slice(&remaining[..insert_idx]);
+            new_order.extend_from_slice(moving_ids);
+            new_order.extend_from_slice(&remaining[insert_idx..]);
+            let total = new_order.len();
+            for (idx, id) in new_order.into_iter().enumerate() {
+                let score = ((total - idx) as f64) * MANUAL_ORDER_STEP;
+                tx.execute(
+                    "UPDATE items SET manual_order = ?1 WHERE id = ?2",
+                    params![score, id],
+                )
+                .map_err(|e| format!("重排手动排序失败: {e}"))?;
+            }
+        }
+
+        tx.commit().map_err(|e| format!("提交手动排序失败: {e}"))
     }
 
     pub fn clear_history(&self, include_pinned_and_collections: bool) -> Result<(), String> {
@@ -1711,6 +1843,80 @@ mod tests {
         let remaining = storage.list_items().unwrap();
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].id, id2);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn manual_order_reorders_single_multi_and_renormalizes_on_tight_gaps() {
+        let dir = temp_dir("manual_reorder");
+        let storage = Storage::open_in_dir(&dir).unwrap();
+        let make_text = |text: &str| NewClipPayload {
+            content_hash: sha256_hex(text.as_bytes()),
+            kind: ClipKind::Text,
+            text_content: Some(text.into()),
+            html_content: None,
+            rtf_content: None,
+            image_png: None,
+            thumb_png: None,
+            image_width: None,
+            image_height: None,
+            files: vec![],
+            byte_size: text.len() as u64,
+            source_app: None,
+            source_bundle_id: None,
+            sensitive_label: None,
+            detected_color: None,
+            is_url: false,
+        };
+        let a = storage.upsert_item(make_text("A"), 50).unwrap();
+        let b = storage.upsert_item(make_text("B"), 50).unwrap();
+        let c = storage.upsert_item(make_text("C"), 50).unwrap();
+        let d = storage.upsert_item(make_text("D"), 50).unwrap();
+
+        let order_of = |s: &Storage| -> Vec<i64> {
+            let mut items = s.list_items().unwrap();
+            items.sort_by(|x, y| y.manual_order.total_cmp(&x.manual_order));
+            items.into_iter().map(|i| i.id).collect()
+        };
+        // Newest copy starts at the top: [D, C, B, A]
+        assert_eq!(order_of(&storage), vec![d, c, b, a]);
+
+        // Move A before C -> [D, A, C, B]
+        storage.reorder_items(&[a], c, true, &[d, c, b, a]).unwrap();
+        assert_eq!(order_of(&storage), vec![d, a, c, b]);
+
+        // Multi-select move [D, A] after B -> [C, B, D, A]
+        storage
+            .reorder_items(&[d, a], b, false, &[d, a, c, b])
+            .unwrap();
+        assert_eq!(order_of(&storage), vec![c, b, d, a]);
+
+        // Force tiny gap to verify automatic re-normalization preserves exact requested order
+        storage
+            .conn
+            .execute(
+                "UPDATE items SET manual_order = 100.0 WHERE id = ?1",
+                params![c],
+            )
+            .unwrap();
+        storage
+            .conn
+            .execute(
+                "UPDATE items SET manual_order = 100.0000001 WHERE id = ?1",
+                params![b],
+            )
+            .unwrap();
+        storage
+            .reorder_items(&[a], c, false, &[b, c, d, a])
+            .unwrap();
+        assert_eq!(order_of(&storage), vec![b, c, a, d]);
+        let refreshed = storage.list_items().unwrap();
+        let min_gap = refreshed
+            .windows(2)
+            .map(|w| (w[0].manual_order - w[1].manual_order).abs())
+            .fold(f64::INFINITY, f64::min);
+        assert!(min_gap >= 1.0, "re-normalized gaps should be restored");
 
         let _ = fs::remove_dir_all(&dir);
     }

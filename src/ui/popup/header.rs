@@ -229,7 +229,12 @@ pub(super) fn render_filter_strip(
     collections: &[Collection],
     state: &mut PopupState,
     palette: &EarthPalette,
+    actions: &mut Vec<PopupAction>,
 ) {
+    let pointer_pos = ui.ctx().input(|i| i.pointer.latest_pos());
+    let pointer_released = ui.ctx().input(|i| i.pointer.any_released());
+    let dragging = state.active_item_drag.is_some();
+
     let strip_w = ui.available_width();
     ScrollArea::horizontal()
         .id_salt("earth_filter_capsules")
@@ -256,6 +261,24 @@ pub(super) fn render_filter_strip(
                             state.reset_list_navigation();
                         }
                     });
+                    if dragging
+                        && filter == CategoryFilter::Pinned
+                        && let Some(pos) = pointer_pos
+                        && resp.rect.contains(pos)
+                    {
+                        ui.painter().rect_stroke(
+                            resp.rect.expand(1.0),
+                            CornerRadius::same(255),
+                            Stroke::new(2.0, palette.accent),
+                            egui::StrokeKind::Inside,
+                        );
+                        if pointer_released && let Some(drag) = state.active_item_drag.take() {
+                            actions.push(PopupAction::BatchSetPinned {
+                                ids: drag.ids,
+                                pinned: true,
+                            });
+                        }
+                    }
                     if active && state.scroll_to_filter {
                         resp.scroll_to_me(None);
                         state.scroll_to_filter = false;
@@ -272,6 +295,23 @@ pub(super) fn render_filter_strip(
                             state.reset_list_navigation();
                         }
                     });
+                    if dragging
+                        && let Some(pos) = pointer_pos
+                        && resp.rect.contains(pos)
+                    {
+                        ui.painter().rect_stroke(
+                            resp.rect.expand(1.0),
+                            CornerRadius::same(255),
+                            Stroke::new(2.0, palette.accent),
+                            egui::StrokeKind::Inside,
+                        );
+                        if pointer_released && let Some(drag) = state.active_item_drag.take() {
+                            actions.push(PopupAction::BatchSetCollection {
+                                ids: drag.ids,
+                                collection_id: Some(col.id),
+                            });
+                        }
+                    }
                     if active && state.scroll_to_filter {
                         resp.scroll_to_me(None);
                         state.scroll_to_filter = false;

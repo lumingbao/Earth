@@ -27,6 +27,7 @@ fn safety_test_item() -> ClipItem {
         is_url: false,
         note: None,
         text_truncated: false,
+        manual_order: 0.0,
         has_rich_text: false,
     }
 }
@@ -339,6 +340,7 @@ fn footer_fits_within_launcher_width() {
                 is_url: true,
                 note: None,
                 text_truncated: false,
+                manual_order: 0.0,
                 has_rich_text: false,
             }
             .into(),
@@ -481,6 +483,7 @@ fn workbench_preview_caches_and_renders_large_item_without_lag() {
             is_url: false,
             note: None,
             text_truncated: false,
+            manual_order: 0.0,
             has_rich_text: false,
         }
         .into(),
@@ -697,6 +700,7 @@ fn selected_row_bar_vertically_centered_and_hover_uses_pointing_hand() {
             is_url: false,
             note: None,
             text_truncated: false,
+            manual_order: 0.0,
             has_rich_text: false,
         }
         .into(),
@@ -816,6 +820,7 @@ fn single_click_vs_double_click_copy_mode_avoids_workbench_conflict() {
             is_url: false,
             note: None,
             text_truncated: false,
+            manual_order: 0.0,
             has_rich_text: false,
         }
         .into(),
@@ -989,6 +994,7 @@ fn qr_preview_hides_duplicate_text_below() {
             is_url: false,
             note: None,
             text_truncated: false,
+            manual_order: 0.0,
             has_rich_text: false,
         }
         .into(),
@@ -1158,6 +1164,7 @@ fn image_files_and_text_rows_have_uniform_height_and_loaded_thumbnail() {
                 is_url: false,
                 note: None,
                 text_truncated: false,
+                manual_order: 0.0,
                 has_rich_text: false,
             }
             .into(),
@@ -1196,6 +1203,7 @@ fn image_files_and_text_rows_have_uniform_height_and_loaded_thumbnail() {
                 is_url: false,
                 note: None,
                 text_truncated: false,
+                manual_order: 0.0,
                 has_rich_text: false,
             }
             .into(),
@@ -1229,6 +1237,7 @@ fn image_files_and_text_rows_have_uniform_height_and_loaded_thumbnail() {
                 is_url: false,
                 note: None,
                 text_truncated: false,
+                manual_order: 0.0,
                 has_rich_text: false,
             }
             .into(),
@@ -1384,6 +1393,7 @@ fn popup_can_be_dragged_from_rows_footer_and_empty_space_but_not_search_text_edi
             copy_count: 1,
             note: None,
             text_truncated: false,
+            manual_order: 0.0,
             has_rich_text: false,
             is_url: false,
             detected_color: None,
@@ -1587,6 +1597,7 @@ fn workbench_renders_on_left_when_flipped_and_stays_uncramped_mid_animation() {
             copy_count: 1,
             note: None,
             text_truncated: false,
+            manual_order: 0.0,
             has_rich_text: false,
             is_url: false,
             detected_color: None,
@@ -2073,6 +2084,7 @@ fn holding_down_arrow_accelerates_past_single_step_and_stops_on_release() {
                 is_url: false,
                 note: None,
                 text_truncated: false,
+                manual_order: 0.0,
                 has_rich_text: false,
             }
             .into(),
@@ -2234,6 +2246,7 @@ fn rgb_color_record_renders_normalized_hex_rgb_hsl_in_workbench_card() {
             is_url: false,
             note: None,
             text_truncated: false,
+            manual_order: 0.0,
             has_rich_text: false,
         }
         .into(),
@@ -2606,6 +2619,7 @@ fn truncated_item_resolves_full_text_in_workbench_and_english_toolbar_wraps_clea
             is_url: false,
             note: Some("prod".into()),
             text_truncated: false,
+            manual_order: 0.0,
             has_rich_text: true,
         };
         let mut truncated = full_item.clone();
@@ -2765,4 +2779,277 @@ fn multi_select_toggle_range_select_all_and_escape() {
     out.textures_delta.clear();
     assert!(!state.is_multi_select());
     assert!(actions.is_empty());
+}
+
+#[test]
+fn item_drag_reorders_in_manual_mode_drops_on_capsules_and_starts_external_drag() {
+    let ctx = egui::Context::default();
+    let palette = EarthPalette::resolve(crate::model::ThemeMode::Light, false);
+    palette.apply_to_ctx(&ctx);
+
+    let make_res = |id: i64, text: &str, manual_order: f64| {
+        let mut item = safety_test_item();
+        item.id = id;
+        item.content_hash = format!("drag-{id}");
+        item.sensitive_label = None;
+        item.text_content = Some(text.to_string());
+        item.manual_order = manual_order;
+        SearchResultItem {
+            item: Arc::new(item),
+            score: 0,
+            matched_indices: MatchMask::default(),
+            display_text: Some(text.into()),
+        }
+    };
+    let results = vec![
+        make_res(1, "ROW_ONE_ALPHA", 3000.0),
+        make_res(2, "ROW_TWO_BETA", 2000.0),
+        make_res(3, "ROW_THREE_GAMMA", 1000.0),
+    ];
+    let collections = vec![Collection {
+        id: 7,
+        name: "WORK_TAG".into(),
+        color_hex: "#456EFD".into(),
+        created_at: 0,
+    }];
+    let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(430.0, 520.0));
+    let mut settings = AppSettings {
+        sort_order: crate::model::SortOrder::Manual,
+        ..Default::default()
+    };
+    let mut state = PopupState::default();
+    let mut sim_time = 1.0f64;
+
+    let run_frame = |ctx: &egui::Context,
+                     settings: &mut AppSettings,
+                     state: &mut PopupState,
+                     events: Vec<egui::Event>,
+                     sim_time: &mut f64|
+     -> (bool, Vec<PopupAction>, Vec<(String, egui::Rect)>) {
+        *sim_time += 0.05;
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(*sim_time),
+            events,
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(raw, |ui| {
+            #[allow(deprecated)]
+            egui::CentralPanel::default()
+                .frame(egui::Frame::NONE)
+                .show_inside(ui, |ui| {
+                    let panel_rect = ctx.content_rect();
+                    crate::app::handle_background_window_drag(
+                        ui,
+                        ctx,
+                        panel_rect,
+                        "test_item_drag_bg",
+                    );
+                    let content_rect = panel_rect.shrink(13.0);
+                    ui.scope_builder(
+                        egui::UiBuilder::new()
+                            .max_rect(content_rect)
+                            .layout(Layout::top_down(Align::Min)),
+                        |ui| {
+                            ui.set_min_size(content_rect.size());
+                            ui.set_max_size(content_rect.size());
+                            actions = render_popup_view(
+                                ui,
+                                ctx,
+                                PopupViewData {
+                                    settings,
+                                    results: &results,
+                                    collections: &collections,
+                                    palette: &palette,
+                                    storage_bytes: 128,
+                                    total_items: results.len(),
+                                    has_accessibility: true,
+                                    load_full_item: None,
+                                },
+                                state,
+                            );
+                        },
+                    );
+                });
+        });
+        let started_window_drag = out
+            .viewport_output
+            .get(&egui::ViewportId::ROOT)
+            .is_some_and(|vp| {
+                vp.commands
+                    .iter()
+                    .any(|cmd| matches!(cmd, egui::ViewportCommand::StartDrag))
+            });
+        let text_rects: Vec<(String, egui::Rect)> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => {
+                    Some((t.galley.text().to_string(), t.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect();
+        out.textures_delta.clear();
+        (started_window_drag, actions, text_rects)
+    };
+
+    // Prime layout and find exact widget positions from rendered text shapes.
+    let (_, _, rects) = run_frame(&ctx, &mut settings, &mut state, vec![], &mut sim_time);
+    let find_center = |needle: &str| {
+        rects
+            .iter()
+            .find(|(text, _)| text.contains(needle))
+            .map(|(_, r)| r.center())
+            .unwrap_or_else(|| panic!("missing rendered text '{needle}'"))
+    };
+    let row1_pos = find_center("ROW_ONE_ALPHA");
+    let row3_rect = rects
+        .iter()
+        .find(|(text, _)| text.contains("ROW_THREE_GAMMA"))
+        .map(|(_, r)| *r)
+        .expect("missing ROW_THREE_GAMMA");
+    let row3_bottom = pos2(row3_rect.center().x, row3_rect.bottom() + 4.0);
+    let pinned_pos = find_center("固定");
+    let collection_pos = find_center("WORK_TAG");
+
+    let run_drag = |ctx: &egui::Context,
+                    settings: &mut AppSettings,
+                    state: &mut PopupState,
+                    from: egui::Pos2,
+                    to: egui::Pos2,
+                    release: bool,
+                    sim_time: &mut f64|
+     -> (bool, Vec<PopupAction>) {
+        let mut win_drag = false;
+        let mut all_actions = Vec::new();
+        let mid = pos2((from.x + to.x) * 0.5, (from.y + to.y) * 0.5);
+        let mut steps = vec![
+            vec![egui::Event::PointerMoved(from)],
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Modifiers::NONE,
+                },
+            ],
+            vec![egui::Event::PointerMoved(mid)],
+            vec![egui::Event::PointerMoved(to)],
+        ];
+        if release {
+            steps.push(vec![
+                egui::Event::PointerMoved(to),
+                egui::Event::PointerButton {
+                    pos: to,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Modifiers::NONE,
+                },
+            ]);
+            steps.push(vec![egui::Event::PointerMoved(to)]);
+        }
+        for evs in steps {
+            let (wd, acts, _) = run_frame(ctx, settings, state, evs, sim_time);
+            win_drag |= wd;
+            all_actions.extend(acts);
+        }
+        (win_drag, all_actions)
+    };
+
+    // 1. In Manual sort mode, dragging row 1 past row 3 emits ReorderItems (not window StartDrag).
+    let (win_drag, actions) = run_drag(
+        &ctx,
+        &mut settings,
+        &mut state,
+        row1_pos,
+        row3_bottom,
+        true,
+        &mut sim_time,
+    );
+    assert!(
+        !win_drag,
+        "manual sort row drag must not emit ViewportCommand::StartDrag"
+    );
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            PopupAction::ReorderItems {
+                moving_ids,
+                target_id: 3,
+                place_before: false,
+                partition_ids,
+            } if moving_ids == &[1] && partition_ids == &[1, 2, 3]
+        )),
+        "expected ReorderItems moving item 1 after item 3, got {} actions",
+        actions.len()
+    );
+
+    // 2. Dragging row 1 onto the Pinned capsule emits BatchSetPinned([1], true).
+    let (win_drag, actions) = run_drag(
+        &ctx,
+        &mut settings,
+        &mut state,
+        row1_pos,
+        pinned_pos,
+        true,
+        &mut sim_time,
+    );
+    assert!(!win_drag);
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            PopupAction::BatchSetPinned { ids, pinned: true } if ids == &[1]
+        )),
+        "expected BatchSetPinned([1], true), got {} actions",
+        actions.len()
+    );
+
+    // 3. Dragging row 1 onto a Collection capsule emits BatchSetCollection([1], Some(7)).
+    let (win_drag, actions) = run_drag(
+        &ctx,
+        &mut settings,
+        &mut state,
+        row1_pos,
+        collection_pos,
+        true,
+        &mut sim_time,
+    );
+    assert!(!win_drag);
+    assert!(
+        actions.iter().any(|a| matches!(
+            a,
+            PopupAction::BatchSetCollection {
+                ids,
+                collection_id: Some(7),
+            } if ids == &[1]
+        )),
+        "expected BatchSetCollection([1], Some(7)), got {} actions",
+        actions.len()
+    );
+
+    // 4. In RowDragBehavior::DragItem (even under LastCopiedAt), dragging outside window bounds
+    //    emits StartExternalDrag and clears active_item_drag.
+    settings.sort_order = crate::model::SortOrder::LastCopiedAt;
+    settings.row_drag_behavior = crate::model::RowDragBehavior::DragItem;
+    let (win_drag, actions) = run_drag(
+        &ctx,
+        &mut settings,
+        &mut state,
+        row1_pos,
+        pos2(-12.0, row1_pos.y),
+        false,
+        &mut sim_time,
+    );
+    assert!(!win_drag);
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, PopupAction::StartExternalDrag(ids) if ids == &[1])),
+        "expected StartExternalDrag([1]), got {} actions",
+        actions.len()
+    );
+    assert!(state.active_item_drag.is_none());
 }

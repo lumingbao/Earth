@@ -107,6 +107,10 @@ pub fn available_system_fonts() -> crate::platform::AvailableSystemFonts {
     crate::platform::AvailableSystemFonts::default()
 }
 
+pub fn start_external_drag(_payload: &crate::platform::ExternalDragPayload) -> Result<(), String> {
+    Err("当前平台暂不支持原生拖出".into())
+}
+
 pub fn autostart_entry_needs_refresh(expected_app_path: &str, autostart_arg: &str) -> bool {
     let Some(base_dirs) = directories::BaseDirs::new() else {
         return false;
