@@ -1,11 +1,13 @@
 use super::*;
 
+#[cfg(test)]
 pub(super) const LIST_ROW_HEIGHT: f32 = 34.0;
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn render_item_row(
     ui: &mut Ui,
     res: &SearchResultItem,
+    all_results: &[SearchResultItem],
     shortcut_num: Option<usize>,
     selected: bool,
     settings: &AppSettings,
@@ -15,9 +17,13 @@ pub(super) fn render_item_row(
     actions: &mut Vec<PopupAction>,
 ) -> egui::Response {
     let item = &res.item;
-    let row_height = LIST_ROW_HEIGHT;
+    let row_height = settings.appearance.effective_row_height();
+    let list_font_size = settings.appearance.clamped_list_font_size();
+    let multi_mode = state.is_multi_select();
+    let in_multi = multi_mode && state.selected_ids.contains(&item.id);
+    let highlighted = selected || in_multi;
 
-    let row_fill = if selected {
+    let row_fill = if highlighted {
         palette.row_selected_bg
     } else {
         palette.surface_bg
@@ -48,6 +54,30 @@ pub(super) fn render_item_row(
                 let bar = egui::Rect::from_center_size(slot.center(), vec2(3.5, bar_h));
                 ui.painter()
                     .rect_filled(bar, CornerRadius::same(2), palette.accent);
+            }
+
+            if multi_mode {
+                let (chk_rect, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+                let painter = ui.painter();
+                if in_multi {
+                    painter.rect_filled(chk_rect, CornerRadius::same(4), palette.accent);
+                    let c = chk_rect.center();
+                    painter.line_segment(
+                        [pos2(c.x - 3.2, c.y + 0.2), pos2(c.x - 0.8, c.y + 2.8)],
+                        Stroke::new(1.6, palette.on_accent),
+                    );
+                    painter.line_segment(
+                        [pos2(c.x - 0.8, c.y + 2.8), pos2(c.x + 3.6, c.y - 2.6)],
+                        Stroke::new(1.6, palette.on_accent),
+                    );
+                } else {
+                    painter.rect_stroke(
+                        chk_rect,
+                        CornerRadius::same(4),
+                        Stroke::new(1.2, palette.border),
+                        egui::StrokeKind::Inside,
+                    );
+                }
             }
 
             // Type / Color / Image thumbnail badge
@@ -144,7 +174,7 @@ pub(super) fn render_item_row(
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(format!("[{lbl}] {masked}"))
-                                            .size(12.8)
+                                            .size((list_font_size - 0.2).max(10.0))
                                             .color(palette.text_secondary),
                                     )
                                     .truncate(),
@@ -166,7 +196,7 @@ pub(super) fn render_item_row(
                                     &res.matched_indices,
                                     settings.match_highlight,
                                     palette,
-                                    13.0,
+                                    list_font_size,
                                     rem_text_w,
                                     selected,
                                 );
@@ -178,7 +208,7 @@ pub(super) fn render_item_row(
                             ui.add(
                                 egui::Label::new(
                                     RichText::new(summary)
-                                        .size(12.2)
+                                        .size((list_font_size - 0.8).max(10.0))
                                         .color(palette.text_secondary),
                                 )
                                 .truncate(),
@@ -198,7 +228,7 @@ pub(super) fn render_item_row(
                                 &res.matched_indices,
                                 settings.match_highlight,
                                 palette,
-                                13.0,
+                                list_font_size,
                                 rem_text_w,
                                 selected,
                             );
@@ -281,8 +311,8 @@ pub(super) fn render_item_row(
     if pointer_in_row {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
     }
-    let border_stroke = if selected {
-        let blend = if state.external_selection_bar {
+    let border_stroke = if highlighted {
+        let blend = if selected && state.external_selection_bar {
             state.selection_glide_blend.clamp(0.0, 1.0)
         } else {
             1.0
@@ -305,75 +335,149 @@ pub(super) fn render_item_row(
         egui::StrokeKind::Inside,
     );
 
-    match settings.copy_trigger_mode {
-        CopyTriggerMode::DoubleClick => {
-            if resp.double_clicked() {
-                // Double click: copy / paste using the default behavior (modifiers still respected)
-                state.select_item(Some(item.id));
-                state.selection_changed_at = Instant::now();
-                let mods = ui.ctx().input(|i| i.modifiers);
-                let behavior = behavior_from_modifiers(mods);
-                actions.push(PopupAction::PasteItem {
-                    id: item.id,
-                    behavior,
-                });
-            } else if resp.clicked() {
-                // Single click: select the record and expand the quick-peek workbench (skip when dragging window)
-                if state.selected_id != Some(item.id) {
+    let click_mods = ui.ctx().input(|i| i.modifiers);
+    if resp.clicked() && (click_mods.command || click_mods.ctrl) {
+        state.toggle_multi_select(item.id);
+        state.selection_changed_at = Instant::now();
+    } else if resp.clicked() && click_mods.shift {
+        state.range_select(item.id, all_results);
+        state.selection_changed_at = Instant::now();
+    } else {
+        match settings.copy_trigger_mode {
+            CopyTriggerMode::DoubleClick => {
+                if resp.double_clicked() {
+                    // Double click: copy / paste using the default behavior (modifiers still respected)
+                    state.clear_multi_select();
+                    state.selection_anchor_id = Some(item.id);
                     state.select_item(Some(item.id));
                     state.selection_changed_at = Instant::now();
-                    state.image_actual_size = false;
-                }
-                if !state.preview_open {
-                    state.set_preview_open(true);
+                    let behavior = behavior_from_modifiers(click_mods);
+                    actions.push(PopupAction::PasteItem {
+                        id: item.id,
+                        behavior,
+                    });
+                } else if resp.clicked() {
+                    // Single click: select the record and expand the quick-peek workbench (skip when dragging window)
+                    state.clear_multi_select();
+                    state.selection_anchor_id = Some(item.id);
+                    if state.selected_id != Some(item.id) {
+                        state.select_item(Some(item.id));
+                        state.selection_changed_at = Instant::now();
+                        state.image_actual_size = false;
+                    }
+                    if !state.preview_open {
+                        state.set_preview_open(true);
 
-                    ui.ctx().request_repaint();
+                        ui.ctx().request_repaint();
+                    }
                 }
             }
-        }
-        CopyTriggerMode::SingleClick => {
-            if !state.preview_open {
-                // Workbench is closed: single click directly copies/pastes without opening workbench
-                if resp.clicked() {
+            CopyTriggerMode::SingleClick => {
+                if !state.preview_open {
+                    // Workbench is closed: single click directly copies/pastes without opening workbench
+                    if resp.clicked() {
+                        state.clear_multi_select();
+                        state.selection_anchor_id = Some(item.id);
+                        state.select_item(Some(item.id));
+                        state.selection_changed_at = Instant::now();
+                        let behavior = behavior_from_modifiers(click_mods);
+                        actions.push(PopupAction::PasteItem {
+                            id: item.id,
+                            behavior,
+                        });
+                    }
+                } else if resp.double_clicked() {
+                    // Workbench is open: double click always copies/pastes
+                    state.clear_multi_select();
+                    state.selection_anchor_id = Some(item.id);
                     state.select_item(Some(item.id));
                     state.selection_changed_at = Instant::now();
-                    let mods = ui.ctx().input(|i| i.modifiers);
-                    let behavior = behavior_from_modifiers(mods);
+                    let behavior = behavior_from_modifiers(click_mods);
                     actions.push(PopupAction::PasteItem {
                         id: item.id,
                         behavior,
                     });
-                }
-            } else if resp.double_clicked() {
-                // Workbench is open: double click always copies/pastes
-                state.select_item(Some(item.id));
-                state.selection_changed_at = Instant::now();
-                let mods = ui.ctx().input(|i| i.modifiers);
-                let behavior = behavior_from_modifiers(mods);
-                actions.push(PopupAction::PasteItem {
-                    id: item.id,
-                    behavior,
-                });
-            } else if resp.clicked() {
-                // Workbench is open: clicking another item switches the workbench preview;
-                // clicking the already-selected item copies/pastes it.
-                if state.selected_id != Some(item.id) {
-                    state.select_item(Some(item.id));
-                    state.selection_changed_at = Instant::now();
-                    state.image_actual_size = false;
-                } else {
-                    let mods = ui.ctx().input(|i| i.modifiers);
-                    let behavior = behavior_from_modifiers(mods);
-                    actions.push(PopupAction::PasteItem {
-                        id: item.id,
-                        behavior,
-                    });
+                } else if resp.clicked() {
+                    // Workbench is open: clicking another item switches the workbench preview;
+                    // clicking the already-selected item copies/pastes it.
+                    state.clear_multi_select();
+                    state.selection_anchor_id = Some(item.id);
+                    if state.selected_id != Some(item.id) {
+                        state.select_item(Some(item.id));
+                        state.selection_changed_at = Instant::now();
+                        state.image_actual_size = false;
+                    } else {
+                        let behavior = behavior_from_modifiers(click_mods);
+                        actions.push(PopupAction::PasteItem {
+                            id: item.id,
+                            behavior,
+                        });
+                    }
                 }
             }
         }
     }
 
     resp.context_menu(|ui| {
+        if state.is_multi_select() && state.selected_ids.contains(&item.id) {
+            let ordered_ids = state.ordered_selected_ids(all_results);
+            let count_s = ordered_ids.len().to_string();
+            let all_pinned = ordered_ids.iter().all(|id| {
+                all_results
+                    .iter()
+                    .find(|r| r.item.id == *id)
+                    .is_some_and(|r| r.item.pinned)
+            });
+            if ui
+                .button(tf("batch.context_copy_joined", &[("count", &count_s)]))
+                .clicked()
+            {
+                actions.push(PopupAction::BatchCopyJoined(ordered_ids.clone()));
+                ui.close();
+            }
+            let pin_lbl = if all_pinned {
+                tf("batch.context_unpin", &[("count", &count_s)])
+            } else {
+                tf("batch.context_pin", &[("count", &count_s)])
+            };
+            if ui.button(pin_lbl).clicked() {
+                actions.push(PopupAction::BatchSetPinned {
+                    ids: ordered_ids.clone(),
+                    pinned: !all_pinned,
+                });
+                ui.close();
+            }
+            ui.menu_button(t("batch.collection"), |ui| {
+                if ui.button(t("context.remove_from_collection")).clicked() {
+                    actions.push(PopupAction::BatchSetCollection {
+                        ids: ordered_ids.clone(),
+                        collection_id: None,
+                    });
+                    ui.close();
+                }
+                for col in collections {
+                    if ui.button(&col.name).clicked() {
+                        actions.push(PopupAction::BatchSetCollection {
+                            ids: ordered_ids.clone(),
+                            collection_id: Some(col.id),
+                        });
+                        ui.close();
+                    }
+                }
+            });
+            ui.separator();
+            if ui
+                .button(
+                    RichText::new(tf("batch.context_delete", &[("count", &count_s)]))
+                        .color(palette.danger),
+                )
+                .clicked()
+            {
+                state.confirm_batch_delete = true;
+                ui.close();
+            }
+            return;
+        }
         if ui.button(t("context.copy_and_paste")).clicked() {
             actions.push(PopupAction::PasteItem {
                 id: item.id,

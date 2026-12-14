@@ -71,6 +71,7 @@ impl History {
                 base_dir,
                 images_dir,
                 thumbs_dir,
+                data_dir_mode: crate::storage::DataDirMode::Standard,
                 conn,
             };
             let mut stamps = None;

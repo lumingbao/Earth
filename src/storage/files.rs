@@ -127,21 +127,28 @@ fn replace_file(source: &Path, destination: &Path) -> io::Result<()> {
 /// dedicated media directory. Symlinks, nested paths and non-PNG files are not
 /// owned media and are never read, chmod'ed, exported or deleted.
 pub(super) fn managed_media_path(directory: &Path, raw: &str) -> Option<PathBuf> {
-    let path = Path::new(raw);
-    if path.extension()?.to_str()? != "png" {
+    let raw_path = Path::new(raw);
+    let mut components = raw_path.components();
+    let candidate = match (components.next(), components.next()) {
+        // Portable relative filename stored directly under `directory` (e.g. "<sha256>.png").
+        (Some(std::path::Component::Normal(file_name)), None) => directory.join(file_name),
+        // Legacy absolute path inside `directory`; reject anything outside `directory`.
+        _ => raw_path.to_path_buf(),
+    };
+    if candidate.extension()?.to_str()? != "png" {
         return None;
     }
-    let metadata = fs::symlink_metadata(path).ok()?;
+    let metadata = fs::symlink_metadata(&candidate).ok()?;
     if !metadata.is_file() || metadata.file_type().is_symlink() {
         return None;
     }
-    if path.parent() == Some(directory)
-        && matches!(path.file_name(), Some(name) if name != "." && name != "..")
+    if candidate.parent() == Some(directory)
+        && matches!(candidate.file_name(), Some(name) if name != "." && name != "..")
     {
-        return Some(path.to_path_buf());
+        return Some(candidate);
     }
     let root = directory.canonicalize().ok()?;
-    let resolved = path.canonicalize().ok()?;
+    let resolved = candidate.canonicalize().ok()?;
     (resolved.parent() == Some(root.as_path())).then_some(resolved)
 }
 
@@ -157,7 +164,7 @@ impl PendingMedia {
         suffix: &str,
     ) -> Result<String, String> {
         let name = format!("{}{suffix}.png", super::sha256_hex(bytes));
-        let path = directory.join(name);
+        let path = directory.join(&name);
         match create_private_file(&path) {
             Ok(mut file) => {
                 self.0.push(path.clone());
@@ -180,7 +187,7 @@ impl PendingMedia {
             }
             Err(err) => return Err(format!("创建图片失败: {err}")),
         }
-        Ok(path.to_string_lossy().into_owned())
+        Ok(name)
     }
 
     pub(super) fn commit(mut self) {

@@ -44,18 +44,126 @@ pub struct NewClipPayload {
     pub is_url: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DataDirMode {
+    #[default]
+    Standard,
+    CliArg,
+    EnvVar,
+    Portable,
+}
+
+impl DataDirMode {
+    pub fn label(&self) -> &'static str {
+        match self {
+            DataDirMode::Standard => t("storage.mode.standard"),
+            DataDirMode::CliArg => t("storage.mode.cli"),
+            DataDirMode::EnvVar => t("storage.mode.env"),
+            DataDirMode::Portable => t("storage.mode.portable"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedDataDir {
+    pub path: PathBuf,
+    pub mode: DataDirMode,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MigrateSummary {
+    pub target_dir: PathBuf,
+    pub image_files: usize,
+    pub thumb_files: usize,
+}
+
+pub fn resolve_data_dir() -> Result<ResolvedDataDir, String> {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    let env_dir = std::env::var_os("EARTH_DATA_DIR");
+    let exe_path = std::env::current_exe().ok();
+    let default_dir = ProjectDirs::from("io", "earth", "Earth").map(|p| p.data_dir().to_path_buf());
+    resolve_data_dir_from(&args, env_dir.as_deref(), exe_path.as_deref(), default_dir)
+}
+
+fn resolve_data_dir_from(
+    args: &[std::ffi::OsString],
+    env_dir: Option<&std::ffi::OsStr>,
+    exe_path: Option<&Path>,
+    default_dir: Option<PathBuf>,
+) -> Result<ResolvedDataDir, String> {
+    // 1. CLI argument: --data-dir <path> or --data-dir=<path>
+    let mut i = 0;
+    while i < args.len() {
+        let arg = &args[i];
+        if arg == "--data-dir" {
+            let Some(val) = args.get(i + 1) else {
+                return Err(t("storage.err_data_dir_missing_arg").into());
+            };
+            if val.is_empty() || val.to_string_lossy().trim().is_empty() {
+                return Err(t("storage.err_data_dir_missing_arg").into());
+            }
+            return Ok(ResolvedDataDir {
+                path: PathBuf::from(val),
+                mode: DataDirMode::CliArg,
+            });
+        }
+        if let Some(raw) = arg.to_str()
+            && let Some(val) = raw.strip_prefix("--data-dir=")
+        {
+            if val.trim().is_empty() {
+                return Err(t("storage.err_data_dir_missing_arg").into());
+            }
+            return Ok(ResolvedDataDir {
+                path: PathBuf::from(val),
+                mode: DataDirMode::CliArg,
+            });
+        }
+        i += 1;
+    }
+
+    // 2. Environment variable: EARTH_DATA_DIR
+    if let Some(env_val) = env_dir
+        && !env_val.is_empty()
+        && !env_val.to_string_lossy().trim().is_empty()
+    {
+        return Ok(ResolvedDataDir {
+            path: PathBuf::from(env_val),
+            mode: DataDirMode::EnvVar,
+        });
+    }
+
+    // 3. Portable mode next to the executable: `earth.portable` marker or `data/` dir
+    if let Some(exe_dir) = exe_path.and_then(Path::parent) {
+        let marker = exe_dir.join("earth.portable");
+        let portable_data = exe_dir.join("data");
+        if marker.exists() || portable_data.is_dir() {
+            return Ok(ResolvedDataDir {
+                path: portable_data,
+                mode: DataDirMode::Portable,
+            });
+        }
+    }
+
+    // 4. Standard OS application data directory
+    let path = default_dir.ok_or_else(|| t("storage.err_data_dir").to_string())?;
+    Ok(ResolvedDataDir {
+        path,
+        mode: DataDirMode::Standard,
+    })
+}
+
 pub struct Storage {
     base_dir: PathBuf,
     images_dir: PathBuf,
     thumbs_dir: PathBuf,
+    data_dir_mode: DataDirMode,
     conn: Connection,
 }
 
 impl Storage {
     pub fn open_primary() -> Result<Option<(Self, crate::instance::InstanceGuard)>, String> {
-        let proj =
-            ProjectDirs::from("io", "earth", "Earth").ok_or_else(|| t("storage.err_data_dir"))?;
-        let dir = proj.data_dir();
+        let resolved = resolve_data_dir()?;
+        let dir = resolved.path.as_path();
         let open = || -> Result<_, String> {
             private_dir(dir).map_err(|e| e.to_string())?;
             let path = dir.join("instance.lock");
@@ -68,7 +176,9 @@ impl Storage {
             let Some(instance) = crate::instance::InstanceGuard::claim(dir, lock)? else {
                 return Ok(None);
             };
-            Ok(Some((Self::open_in_dir(dir)?, instance)))
+            let mut storage = Self::open_in_dir(dir)?;
+            storage.data_dir_mode = resolved.mode;
+            Ok(Some((storage, instance)))
         };
         open().map_err(|e| {
             let dir_str = dir.display().to_string();
@@ -81,6 +191,138 @@ impl Storage {
 
     pub fn base_dir(&self) -> &Path {
         &self.base_dir
+    }
+
+    pub fn data_dir_mode(&self) -> DataDirMode {
+        self.data_dir_mode
+    }
+
+    pub fn is_portable(&self) -> bool {
+        self.data_dir_mode == DataDirMode::Portable
+    }
+
+    /// Safely copies and verifies the entire Earth data directory (SQLite snapshot via
+    /// `VACUUM INTO`, `settings.json`, and managed media) into `target_dir`.
+    pub fn migrate_data_to(&self, target_dir: &Path) -> Result<MigrateSummary, String> {
+        if target_dir.as_os_str().is_empty() {
+            return Err("目标目录路径不能为空".into());
+        }
+        private_dir(target_dir).map_err(|e| format!("无法准备目标目录: {e}"))?;
+        let target_canonical = target_dir
+            .canonicalize()
+            .map_err(|e| format!("无法解析目标目录: {e}"))?;
+        if target_canonical == self.base_dir || target_canonical.starts_with(&self.base_dir) {
+            return Err("目标目录不能与当前数据目录相同或位于其内部".into());
+        }
+        let target_db = target_canonical.join("earth.db");
+        if target_db.exists() {
+            return Err("目标目录已存在 earth.db，请选择一个空目录以避免覆盖数据".into());
+        }
+        let target_images = target_canonical.join("images");
+        let target_thumbs = target_canonical.join("thumbs");
+        private_dir(&target_images).map_err(|e| format!("创建目标图片目录失败: {e}"))?;
+        private_dir(&target_thumbs).map_err(|e| format!("创建目标缩略图目录失败: {e}"))?;
+
+        let result: Result<MigrateSummary, String> = (|| {
+            // 1. Snapshot live WAL database atomically via VACUUM INTO.
+            let target_db_str = target_db
+                .to_str()
+                .ok_or_else(|| "目标路径包含无效字符".to_string())?;
+            self.conn
+                .execute("VACUUM INTO ?1", params![target_db_str])
+                .map_err(|e| format!("导出数据库快照失败: {e}"))?;
+            private_file(&target_db).map_err(|e| format!("保护目标数据库失败: {e}"))?;
+
+            // 2. Copy managed PNG files from images/ and thumbs/ and verify counts.
+            let copy_media = |src_dir: &Path, dst_dir: &Path| -> Result<usize, String> {
+                let mut copied = 0usize;
+                if let Ok(entries) = fs::read_dir(src_dir) {
+                    for entry in entries.flatten() {
+                        let src = entry.path();
+                        let Ok(meta) = fs::symlink_metadata(&src) else {
+                            continue;
+                        };
+                        if !meta.is_file() || meta.file_type().is_symlink() {
+                            continue;
+                        }
+                        if src.extension().and_then(|e| e.to_str()) != Some("png") {
+                            continue;
+                        }
+                        let Some(name) = src.file_name() else {
+                            continue;
+                        };
+                        let dst = dst_dir.join(name);
+                        let bytes = fs::read(&src).map_err(|e| format!("读取媒体文件失败: {e}"))?;
+                        atomic_private_write(&dst, &bytes)
+                            .map_err(|e| format!("复制媒体文件失败: {e}"))?;
+                        copied += 1;
+                    }
+                }
+                Ok(copied)
+            };
+            let image_files = copy_media(&self.images_dir, &target_images)?;
+            let thumb_files = copy_media(&self.thumbs_dir, &target_thumbs)?;
+
+            // 3. Copy settings.json if present.
+            let src_settings = self.base_dir.join("settings.json");
+            if src_settings.is_file() {
+                let bytes =
+                    fs::read(&src_settings).map_err(|e| format!("读取设置文件失败: {e}"))?;
+                atomic_private_write(&target_canonical.join("settings.json"), &bytes)
+                    .map_err(|e| format!("复制设置文件失败: {e}"))?;
+            }
+
+            // 4. Normalize legacy absolute media paths in the migrated DB to bare filenames
+            //    and verify SQLite integrity_check == "ok".
+            let migrated_conn =
+                Connection::open(&target_db).map_err(|e| format!("校验目标数据库失败: {e}"))?;
+            {
+                let mut stmt = migrated_conn
+                    .prepare("SELECT id, image_path, thumb_path FROM items WHERE image_path IS NOT NULL OR thumb_path IS NOT NULL")
+                    .map_err(|e| format!("校验媒体路径失败: {e}"))?;
+                let rows: Vec<(i64, Option<String>, Option<String>)> = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(|e| format!("读取媒体路径失败: {e}"))?
+                    .filter_map(Result::ok)
+                    .collect();
+                for (id, img, thumb) in rows {
+                    let norm_img = img
+                        .as_deref()
+                        .and_then(|p| managed_media_path(&self.images_dir, p))
+                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+                    let norm_thumb = thumb
+                        .as_deref()
+                        .and_then(|p| managed_media_path(&self.thumbs_dir, p))
+                        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+                    migrated_conn
+                        .execute(
+                            "UPDATE items SET image_path = ?1, thumb_path = ?2 WHERE id = ?3",
+                            params![norm_img, norm_thumb, id],
+                        )
+                        .map_err(|e| format!("标准化目标媒体路径失败: {e}"))?;
+                }
+            }
+            let integrity: String = migrated_conn
+                .pragma_query_value(None, "integrity_check", |r| r.get(0))
+                .map_err(|e| format!("执行数据库完整性校验失败: {e}"))?;
+            if integrity != "ok" {
+                return Err(format!("目标数据库完整性校验未通过: {integrity}"));
+            }
+
+            Ok(MigrateSummary {
+                target_dir: target_canonical.clone(),
+                image_files,
+                thumb_files,
+            })
+        })();
+
+        if result.is_err() {
+            let _ = fs::remove_file(&target_db);
+            let _ = fs::remove_file(target_canonical.join("settings.json"));
+            let _ = fs::remove_dir_all(&target_images);
+            let _ = fs::remove_dir_all(&target_thumbs);
+        }
+        result
     }
 
     /// Opens a secondary connection to an already-initialized data directory (e.g. for
@@ -105,6 +347,7 @@ impl Storage {
             base_dir,
             images_dir,
             thumbs_dir,
+            data_dir_mode: DataDirMode::Standard,
             conn,
         })
     }
@@ -147,6 +390,7 @@ impl Storage {
             base_dir,
             images_dir,
             thumbs_dir,
+            data_dir_mode: DataDirMode::Standard,
             conn,
         };
         storage.init_schema()?;
@@ -813,6 +1057,84 @@ impl Storage {
         Ok(())
     }
 
+    pub fn delete_items(&self, ids: &[i64]) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.begin_write()?;
+        let mut to_remove = Vec::new();
+        let mut deleted = 0usize;
+        for &id in ids {
+            if let Some(pair) = tx
+                .query_row(
+                    "SELECT image_path, thumb_path FROM items WHERE id = ?1",
+                    params![id],
+                    |r| {
+                        Ok((
+                            r.get::<_, Option<String>>(0)?,
+                            r.get::<_, Option<String>>(1)?,
+                        ))
+                    },
+                )
+                .optional()
+                .map_err(|e| format!("查询批量删除项失败: {e}"))?
+            {
+                to_remove.push(pair);
+            }
+            deleted += tx
+                .execute("DELETE FROM items WHERE id = ?1", params![id])
+                .map_err(|e| format!("批量删除记录失败: {e}"))?;
+        }
+        tx.commit().map_err(|e| format!("提交批量删除失败: {e}"))?;
+        if !to_remove.is_empty() {
+            self.remove_unreferenced_media(&to_remove)?;
+        }
+        Ok(deleted)
+    }
+
+    pub fn set_items_pinned(&self, ids: &[i64], pinned: bool) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.begin_write()?;
+        let flag = if pinned { 1i64 } else { 0i64 };
+        let mut updated = 0usize;
+        for &id in ids {
+            updated += tx
+                .execute(
+                    "UPDATE items SET pinned = ?1 WHERE id = ?2",
+                    params![flag, id],
+                )
+                .map_err(|e| format!("批量更新固定状态失败: {e}"))?;
+        }
+        tx.commit()
+            .map_err(|e| format!("提交批量固定更新失败: {e}"))?;
+        Ok(updated)
+    }
+
+    pub fn set_items_collection(
+        &self,
+        ids: &[i64],
+        collection_id: Option<i64>,
+    ) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = self.begin_write()?;
+        let mut updated = 0usize;
+        for &id in ids {
+            updated += tx
+                .execute(
+                    "UPDATE items SET collection_id = ?1 WHERE id = ?2",
+                    params![collection_id, id],
+                )
+                .map_err(|e| format!("批量更新收藏分组失败: {e}"))?;
+        }
+        tx.commit()
+            .map_err(|e| format!("提交批量收藏更新失败: {e}"))?;
+        Ok(updated)
+    }
+
     pub fn clear_history(&self, include_pinned_and_collections: bool) -> Result<(), String> {
         let tx = self.begin_write()?;
         let sql_select = if include_pinned_and_collections {
@@ -1213,6 +1535,182 @@ mod tests {
             .unwrap();
         let items2 = storage.list_items().unwrap();
         assert_eq!(items2[0].detected_color, Some([255, 128, 0, 128]));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_data_dir_honors_cli_env_portable_and_default_precedence() {
+        use std::ffi::OsString;
+
+        let root = temp_dir("portable_resolve");
+        let exe_dir = root.join("bin");
+        fs::create_dir_all(&exe_dir).unwrap();
+        let exe = exe_dir.join("earth");
+        let default_dir = root.join("default");
+        let env_dir = root.join("from_env");
+        let cli_dir = root.join("from_cli");
+
+        // 1. Default when nothing else is set
+        let r = resolve_data_dir_from(&[], None, Some(&exe), Some(default_dir.clone())).unwrap();
+        assert_eq!(r.mode, DataDirMode::Standard);
+        assert_eq!(r.path, default_dir);
+
+        // 2. Portable via `earth.portable` marker file
+        fs::write(exe_dir.join("earth.portable"), b"").unwrap();
+        let r = resolve_data_dir_from(&[], None, Some(&exe), Some(default_dir.clone())).unwrap();
+        assert_eq!(r.mode, DataDirMode::Portable);
+        assert_eq!(r.path, exe_dir.join("data"));
+
+        // 3. Env var overrides portable
+        let r = resolve_data_dir_from(
+            &[],
+            Some(env_dir.as_os_str()),
+            Some(&exe),
+            Some(default_dir.clone()),
+        )
+        .unwrap();
+        assert_eq!(r.mode, DataDirMode::EnvVar);
+        assert_eq!(r.path, env_dir);
+
+        // 4. CLI `--data-dir <path>` and `--data-dir=<path>` override env var
+        let args = vec![
+            OsString::from("--data-dir"),
+            cli_dir.as_os_str().to_os_string(),
+        ];
+        let r = resolve_data_dir_from(
+            &args,
+            Some(env_dir.as_os_str()),
+            Some(&exe),
+            Some(default_dir.clone()),
+        )
+        .unwrap();
+        assert_eq!(r.mode, DataDirMode::CliArg);
+        assert_eq!(r.path, cli_dir);
+
+        let eq_args = vec![OsString::from(format!("--data-dir={}", cli_dir.display()))];
+        let r =
+            resolve_data_dir_from(&eq_args, None, Some(&exe), Some(default_dir.clone())).unwrap();
+        assert_eq!(r.mode, DataDirMode::CliArg);
+        assert_eq!(r.path, cli_dir);
+
+        // Missing value for --data-dir fails closed
+        assert!(
+            resolve_data_dir_from(
+                &[OsString::from("--data-dir")],
+                None,
+                Some(&exe),
+                Some(default_dir.clone())
+            )
+            .is_err()
+        );
+
+        // Portable via `data/` directory without marker file
+        fs::remove_file(exe_dir.join("earth.portable")).unwrap();
+        fs::create_dir_all(exe_dir.join("data")).unwrap();
+        let r = resolve_data_dir_from(&[], None, Some(&exe), Some(default_dir)).unwrap();
+        assert_eq!(r.mode, DataDirMode::Portable);
+        assert_eq!(r.path, exe_dir.join("data"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn migrate_data_to_preserves_items_images_settings_and_passes_integrity_check() {
+        let src_dir = temp_dir("migrate_src");
+        let dst_dir = temp_dir("migrate_dst");
+        let storage = Storage::open_in_dir(&src_dir).unwrap();
+        let png = b"\x89PNG\r\n\x1a\nportable-fixture";
+        storage
+            .upsert_item(
+                NewClipPayload {
+                    content_hash: sha256_hex(png),
+                    kind: ClipKind::Image,
+                    text_content: None,
+                    html_content: None,
+                    rtf_content: None,
+                    image_png: Some(png.to_vec()),
+                    thumb_png: Some(png.to_vec()),
+                    image_width: Some(10),
+                    image_height: Some(10),
+                    files: vec![],
+                    byte_size: png.len() as u64,
+                    source_app: Some("Test".into()),
+                    source_bundle_id: None,
+                    sensitive_label: None,
+                    detected_color: None,
+                    is_url: false,
+                },
+                50,
+            )
+            .unwrap();
+        storage.save_settings(&AppSettings::default()).unwrap();
+
+        let summary = storage.migrate_data_to(&dst_dir).unwrap();
+        assert_eq!(summary.image_files, 1);
+        assert_eq!(summary.thumb_files, 1);
+
+        // Open migrated directory independently and confirm image path resolves inside dst_dir
+        let migrated = Storage::open_in_dir(&dst_dir).unwrap();
+        let items = migrated.list_items().unwrap();
+        assert_eq!(items.len(), 1);
+        let img_path = PathBuf::from(items[0].image_path.as_ref().unwrap());
+        assert!(img_path.starts_with(migrated.base_dir()));
+        assert_eq!(fs::read(&img_path).unwrap(), png);
+
+        // Refuses overwriting an already-populated target directory
+        assert!(storage.migrate_data_to(&dst_dir).is_err());
+
+        let _ = fs::remove_dir_all(&src_dir);
+        let _ = fs::remove_dir_all(&dst_dir);
+    }
+
+    #[test]
+    fn batch_pin_collection_and_delete_operate_transactionally() {
+        let dir = temp_dir("batch_ops");
+        let storage = Storage::open_in_dir(&dir).unwrap();
+        let make_text = |text: &str| NewClipPayload {
+            content_hash: sha256_hex(text.as_bytes()),
+            kind: ClipKind::Text,
+            text_content: Some(text.into()),
+            html_content: None,
+            rtf_content: None,
+            image_png: None,
+            thumb_png: None,
+            image_width: None,
+            image_height: None,
+            files: vec![],
+            byte_size: text.len() as u64,
+            source_app: None,
+            source_bundle_id: None,
+            sensitive_label: None,
+            detected_color: None,
+            is_url: false,
+        };
+        let id1 = storage.upsert_item(make_text("one"), 50).unwrap();
+        let id2 = storage.upsert_item(make_text("two"), 50).unwrap();
+        let id3 = storage.upsert_item(make_text("three"), 50).unwrap();
+        let col_id = storage.create_collection("Batch", "#007AFF").unwrap();
+
+        assert_eq!(storage.set_items_pinned(&[id1, id2], true).unwrap(), 2);
+        assert_eq!(
+            storage
+                .set_items_collection(&[id1, id2], Some(col_id))
+                .unwrap(),
+            2
+        );
+        let items = storage.list_items().unwrap();
+        assert!(items.iter().find(|i| i.id == id1).unwrap().pinned);
+        assert_eq!(
+            items.iter().find(|i| i.id == id2).unwrap().collection_id,
+            Some(col_id)
+        );
+        assert!(!items.iter().find(|i| i.id == id3).unwrap().pinned);
+
+        assert_eq!(storage.delete_items(&[id1, id3]).unwrap(), 2);
+        let remaining = storage.list_items().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].id, id2);
 
         let _ = fs::remove_dir_all(&dir);
     }

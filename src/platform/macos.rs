@@ -435,6 +435,10 @@ pub fn reveal_in_file_manager(path: &Path) {
     let _ = Command::new("open").arg("-R").arg(path).spawn();
 }
 
+pub fn open_directory(path: &Path) {
+    let _ = Command::new("open").arg(path).spawn();
+}
+
 pub fn open_url(url: &str) {
     let _ = Command::new("open").arg(url).spawn();
 }

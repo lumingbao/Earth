@@ -33,6 +33,7 @@ pub fn render_popup_view(
         state.select_item(None);
         state.reset_list_navigation();
     }
+    state.prune_multi_select(results);
 
     // Track macOS / Windows IME composition state so Chinese Pinyin works from the 1st keystroke
     ctx.input(|i| {
@@ -362,6 +363,7 @@ pub fn render_popup_view(
                     selected_item,
                     load_full_item,
                     settings.enable_privacy_masking,
+                    settings.appearance.clamped_preview_font_size(),
                     collections,
                     state,
                     palette,
@@ -406,7 +408,9 @@ pub fn render_popup_view(
         }
     }
 
-    if settings.show_footer_menu {
+    if state.is_multi_select() {
+        render_batch_bar(ui, results, collections, state, palette, &mut actions);
+    } else if settings.show_footer_menu {
         render_footer(
             ui,
             settings,

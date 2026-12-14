@@ -118,6 +118,7 @@ pub(super) fn render_items_list(
         let mut prev_pinned: Option<bool> = None;
         let mut selected_row_rect: Option<egui::Rect> = None;
 
+        let row_height = settings.appearance.effective_row_height();
         state.external_selection_bar = true;
         for (idx, res) in results.iter().enumerate() {
             let item = &res.item;
@@ -133,7 +134,6 @@ pub(super) fn render_items_list(
             prev_pinned = Some(item.pinned);
 
             let selected = state.selected_id == Some(item.id);
-            let row_height = LIST_ROW_HEIGHT;
             let rel_y = ui.cursor().min.y - origin_y;
             let in_viewport = (rel_y + row_height >= vis_min_y && rel_y <= vis_max_y) || selected;
 
@@ -151,6 +151,7 @@ pub(super) fn render_items_list(
                 render_item_row(
                     ui,
                     res,
+                    results,
                     shortcut_num,
                     selected,
                     settings,
@@ -177,7 +178,7 @@ pub(super) fn render_items_list(
             let target_rel_cy = sel_rect.center().y - origin_y;
             let visual_rel_cy = match state.selection_visual_y {
                 Some(mut prev_cy) => {
-                    let jump_limit = (viewport.height() * 1.1).max(LIST_ROW_HEIGHT * 6.0);
+                    let jump_limit = (viewport.height() * 1.1).max(row_height * 6.0);
                     if (target_rel_cy - prev_cy).abs() > jump_limit {
                         let sign = (target_rel_cy - prev_cy).signum();
                         prev_cy = target_rel_cy - sign * (jump_limit * 0.55);
@@ -231,7 +232,7 @@ pub(super) fn render_items_list(
                 );
             }
 
-            let base_bar_h = (LIST_ROW_HEIGHT - 16.0).max(16.0);
+            let base_bar_h = (row_height - 16.0).max(16.0);
             let stretch = (dist * 0.28).min(16.0);
             let bar_h = base_bar_h + stretch;
             let bar_center_x = sel_rect.min.x + 8.0 + 3.5 * 0.5;

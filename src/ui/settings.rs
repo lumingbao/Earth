@@ -4,13 +4,13 @@ use crate::hotkey::{
 };
 use crate::i18n::{AppLanguage, t, tf};
 use crate::model::{
-    AppSettings, Collection, CopyTriggerMode, MatchHighlight, PinPosition, PopupPosition,
-    SearchBoxVisibility, SearchMode, SortOrder, ThemeMode, format_bytes,
+    AppSettings, AppearancePreset, Collection, CopyTriggerMode, MatchHighlight, PinPosition,
+    PopupPosition, SearchBoxVisibility, SearchMode, SortOrder, ThemeMode, UiDensity, format_bytes,
 };
 use crate::platform::{self, NativeShortcutEvent};
 use crate::ui::theme::{
-    EarthPalette, StatusToast, card_shadow, compact_button, desktop_scroll_source, dismiss_button,
-    padded_button, parse_hex_color32,
+    EarthPalette, StatusToast, accent_contrast_against_surface, card_shadow, compact_button,
+    desktop_scroll_source, dismiss_button, padded_button, parse_hex_color32,
 };
 use crate::updater::{ReleaseInfo, UpdateDownloadState};
 use egui::{Align, CornerRadius, Layout, RichText, ScrollArea, Stroke, Ui, vec2};
@@ -52,6 +52,8 @@ pub enum SettingsAction {
     ClearHistory(bool),
     ExportJson,
     ImportJson,
+    OpenDataDir,
+    MigrateDataDir,
     CreateCollection {
         name: String,
         color_hex: String,
@@ -84,6 +86,8 @@ pub struct SettingsState {
     pub available_update: Option<ReleaseInfo>,
     pub update_download: UpdateDownloadState,
     pub backup_busy: bool,
+    pub data_dir: PathBuf,
+    pub data_dir_mode: crate::storage::DataDirMode,
 }
 
 impl Default for SettingsState {
@@ -107,6 +111,8 @@ impl Default for SettingsState {
             available_update: None,
             update_download: UpdateDownloadState::Idle,
             backup_busy: false,
+            data_dir: PathBuf::new(),
+            data_dir_mode: crate::storage::DataDirMode::Standard,
         }
     }
 }
@@ -408,7 +414,7 @@ pub fn render_settings_view(
                 render_storage_tab(
                     ui,
                     settings,
-                    state.backup_busy,
+                    state,
                     palette,
                     storage_bytes,
                     item_count,
@@ -455,14 +461,24 @@ fn render_general_tab(
                 });
         });
         ui.add_space(4.0);
-        if ui
-            .checkbox(
-                &mut settings.launch_at_login,
-                t("settings.general.launch_at_login"),
-            )
-            .changed()
-        {
-            actions.push(SettingsAction::ToggleAutostart(settings.launch_at_login));
+        let is_portable = state.data_dir_mode == crate::storage::DataDirMode::Portable;
+        ui.add_enabled_ui(!is_portable, |ui| {
+            if ui
+                .checkbox(
+                    &mut settings.launch_at_login,
+                    t("settings.general.launch_at_login"),
+                )
+                .changed()
+            {
+                actions.push(SettingsAction::ToggleAutostart(settings.launch_at_login));
+            }
+        });
+        if is_portable {
+            ui.label(
+                RichText::new(t("settings.general.autostart_portable_disabled"))
+                    .size(11.0)
+                    .color(palette.text_muted),
+            );
         }
         control_row(ui, |ui| {
             if ui
@@ -898,12 +914,13 @@ fn shortcut_row(
 fn render_storage_tab(
     ui: &mut Ui,
     settings: &mut AppSettings,
-    backup_busy: bool,
+    state: &SettingsState,
     palette: &EarthPalette,
     storage_bytes: u64,
     item_count: usize,
     actions: &mut Vec<SettingsAction>,
 ) {
+    let backup_busy = state.backup_busy;
     section_card(ui, palette, |ui| {
         ui.label(RichText::new(t("settings.storage.save_types")).strong());
         ui.add_space(4.0);
@@ -1051,6 +1068,53 @@ fn render_storage_tab(
                 .color(palette.text_muted),
         );
     });
+
+    if !state.data_dir.as_os_str().is_empty() {
+        ui.add_space(8.0);
+        section_card(ui, palette, |ui| {
+            control_row(ui, |ui| {
+                ui.label(RichText::new(t("settings.storage.data_dir_title")).strong());
+                egui::Frame::NONE
+                    .fill(palette.accent_soft)
+                    .corner_radius(CornerRadius::same(255))
+                    .inner_margin(egui::Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.label(
+                            RichText::new(state.data_dir_mode.label())
+                                .size(11.0)
+                                .color(palette.accent_text),
+                        );
+                    });
+            });
+            let dir_display = state.data_dir.display().to_string();
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&dir_display)
+                        .size(11.5)
+                        .monospace()
+                        .color(palette.text_secondary),
+                )
+                .truncate(),
+            )
+            .on_hover_text(&dir_display);
+            ui.add_space(6.0);
+            ui.add_enabled_ui(!backup_busy, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(t("settings.storage.open_data_dir")).clicked() {
+                        actions.push(SettingsAction::OpenDataDir);
+                    }
+                    if ui.button(t("settings.storage.migrate_data_dir")).clicked() {
+                        actions.push(SettingsAction::MigrateDataDir);
+                    }
+                });
+            });
+            ui.label(
+                RichText::new(t("settings.storage.data_dir_hint"))
+                    .size(11.0)
+                    .color(palette.text_muted),
+            );
+        });
+    }
 }
 
 fn render_appearance_tab(
@@ -1075,6 +1139,144 @@ fn render_appearance_tab(
                     }
                 });
         });
+
+        ui.add_space(6.0);
+        control_row(ui, |ui| {
+            ui.label(t("settings.appearance.presets"));
+            for preset in [
+                AppearancePreset::Default,
+                AppearancePreset::Compact,
+                AppearancePreset::HighContrast,
+                AppearancePreset::LargeText,
+            ] {
+                if compact_button(ui, preset.label()).clicked() {
+                    settings.appearance.apply_preset(preset);
+                    actions.push(SettingsAction::SettingsChanged);
+                }
+            }
+        });
+
+        ui.add_space(4.0);
+        control_row(ui, |ui| {
+            ui.label(t("settings.appearance.accent_color"));
+            let swatches: [(&str, egui::Color32); 7] = [
+                ("", egui::Color32::from_rgb(0, 122, 255)),
+                ("#5856D6", egui::Color32::from_rgb(88, 86, 214)),
+                ("#AF52DE", egui::Color32::from_rgb(175, 82, 222)),
+                ("#FF2D55", egui::Color32::from_rgb(255, 45, 85)),
+                ("#FF9500", egui::Color32::from_rgb(255, 149, 0)),
+                ("#28A745", egui::Color32::from_rgb(40, 167, 69)),
+                ("#00A3A3", egui::Color32::from_rgb(0, 163, 163)),
+            ];
+            for (hex, color) in swatches {
+                let selected = settings.appearance.accent_color.eq_ignore_ascii_case(hex);
+                let (rect, resp) = ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::click());
+                ui.painter().circle_filled(rect.center(), 7.5, color);
+                if selected {
+                    ui.painter().circle_stroke(
+                        rect.center(),
+                        9.0,
+                        Stroke::new(1.5, palette.text_primary),
+                    );
+                }
+                if resp.clicked() {
+                    settings.appearance.accent_color = hex.to_string();
+                    actions.push(SettingsAction::SettingsChanged);
+                }
+            }
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut settings.appearance.accent_color)
+                        .desired_width(78.0)
+                        .hint_text("#007AFF"),
+                )
+                .changed()
+            {
+                actions.push(SettingsAction::SettingsChanged);
+            }
+        });
+
+        let custom_hex = settings.appearance.accent_color.trim();
+        if !custom_hex.is_empty() {
+            match accent_contrast_against_surface(custom_hex, palette.surface_bg) {
+                Some(ratio) if ratio < 4.5 => {
+                    let ratio_s = format!("{ratio:.1}:1");
+                    ui.label(
+                        RichText::new(tf(
+                            "settings.appearance.accent_contrast_warn",
+                            &[("ratio", &ratio_s)],
+                        ))
+                        .size(11.0)
+                        .color(palette.warning_text),
+                    );
+                }
+                None => {
+                    ui.label(
+                        RichText::new(t("settings.appearance.accent_invalid"))
+                            .size(11.0)
+                            .color(palette.danger_text),
+                    );
+                }
+                Some(_) => {}
+            }
+        }
+
+        ui.add_space(4.0);
+        control_row(ui, |ui| {
+            ui.label(t("settings.appearance.density"));
+            egui::ComboBox::from_id_salt("ui_density_combo")
+                .selected_text(settings.appearance.density.label())
+                .show_ui(ui, |ui| {
+                    for d in [
+                        UiDensity::Compact,
+                        UiDensity::Standard,
+                        UiDensity::Comfortable,
+                    ] {
+                        if ui
+                            .selectable_value(&mut settings.appearance.density, d, d.label())
+                            .changed()
+                        {
+                            actions.push(SettingsAction::SettingsChanged);
+                        }
+                    }
+                });
+        });
+
+        control_row(ui, |ui| {
+            ui.label(t("settings.appearance.font_sizes"));
+            if ui
+                .add(
+                    egui::DragValue::new(&mut settings.appearance.list_font_size)
+                        .range(11.0..=18.0)
+                        .speed(0.5)
+                        .fixed_decimals(1)
+                        .prefix(t("settings.appearance.list_font_prefix"))
+                        .suffix(" pt"),
+                )
+                .changed()
+                | ui.add(
+                    egui::DragValue::new(&mut settings.appearance.preview_font_size)
+                        .range(11.0..=20.0)
+                        .speed(0.5)
+                        .fixed_decimals(1)
+                        .prefix(t("settings.appearance.preview_font_prefix"))
+                        .suffix(" pt"),
+                )
+                .changed()
+            {
+                actions.push(SettingsAction::SettingsChanged);
+            }
+        });
+
+        if ui
+            .checkbox(
+                &mut settings.appearance.high_contrast,
+                t("settings.appearance.high_contrast"),
+            )
+            .changed()
+        {
+            actions.push(SettingsAction::SettingsChanged);
+        }
 
         control_row(ui, |ui| {
             ui.label(t("settings.appearance.popup_pos"));
@@ -1155,6 +1357,24 @@ fn render_appearance_tab(
                 t("settings.appearance.menubar_preview"),
             )
             .changed();
+        control_row(ui, |ui| {
+            ui.label(t("settings.appearance.tray_recent_count"));
+            if ui
+                .add(
+                    egui::DragValue::new(&mut settings.tray_recent_count)
+                        .range(0..=crate::tray::MAX_TRAY_RECENT_ITEMS)
+                        .speed(1),
+                )
+                .changed()
+            {
+                changed = true;
+            }
+            ui.label(
+                RichText::new(t("settings.appearance.tray_recent_hint"))
+                    .size(11.0)
+                    .color(palette.text_muted),
+            );
+        });
 
         control_row(ui, |ui| {
             ui.label(t("settings.appearance.search_vis"));

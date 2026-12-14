@@ -256,6 +256,10 @@ pub fn reveal_in_file_manager(path: &Path) {
     let _ = Command::new("explorer.exe").arg(arg).spawn();
 }
 
+pub fn open_directory(path: &Path) {
+    let _ = Command::new("explorer.exe").arg(path).spawn();
+}
+
 pub fn open_url(url: &str) {
     let target: Vec<u16> = url.encode_utf16().chain([0]).collect();
     unsafe {

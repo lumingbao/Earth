@@ -325,6 +325,117 @@ impl ThemeMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum UiDensity {
+    Compact,
+    #[default]
+    Standard,
+    Comfortable,
+}
+
+impl UiDensity {
+    pub fn label(&self) -> &'static str {
+        match self {
+            UiDensity::Compact => t("model.density.compact"),
+            UiDensity::Standard => t("model.density.standard"),
+            UiDensity::Comfortable => t("model.density.comfortable"),
+        }
+    }
+
+    pub fn base_row_height(&self) -> f32 {
+        match self {
+            UiDensity::Compact => 28.0,
+            UiDensity::Standard => 34.0,
+            UiDensity::Comfortable => 42.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AppearancePreset {
+    Default,
+    Compact,
+    HighContrast,
+    LargeText,
+}
+
+impl AppearancePreset {
+    pub fn label(&self) -> &'static str {
+        match self {
+            AppearancePreset::Default => t("model.preset.default"),
+            AppearancePreset::Compact => t("model.preset.compact"),
+            AppearancePreset::HighContrast => t("model.preset.high_contrast"),
+            AppearancePreset::LargeText => t("model.preset.large_text"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppearanceSettings {
+    /// Custom accent hex color (`#RRGGBB`); empty uses system blue.
+    pub accent_color: String,
+    pub density: UiDensity,
+    pub list_font_size: f32,
+    pub preview_font_size: f32,
+    pub high_contrast: bool,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            accent_color: String::new(),
+            density: UiDensity::Standard,
+            list_font_size: 13.0,
+            preview_font_size: 12.5,
+            high_contrast: false,
+        }
+    }
+}
+
+impl AppearanceSettings {
+    pub fn clamped_list_font_size(&self) -> f32 {
+        self.list_font_size.clamp(11.0, 18.0)
+    }
+
+    pub fn clamped_preview_font_size(&self) -> f32 {
+        self.preview_font_size.clamp(11.0, 20.0)
+    }
+
+    pub fn effective_row_height(&self) -> f32 {
+        let base = self.density.base_row_height();
+        let min_for_font = (self.clamped_list_font_size() + 18.0).round();
+        base.max(min_for_font)
+    }
+
+    pub fn apply_preset(&mut self, preset: AppearancePreset) {
+        match preset {
+            AppearancePreset::Default => {
+                *self = Self::default();
+            }
+            AppearancePreset::Compact => {
+                self.density = UiDensity::Compact;
+                self.list_font_size = 11.5;
+                self.preview_font_size = 11.5;
+                self.high_contrast = false;
+            }
+            AppearancePreset::HighContrast => {
+                self.accent_color = "#0050B3".to_string();
+                self.density = UiDensity::Standard;
+                self.list_font_size = 13.5;
+                self.preview_font_size = 13.0;
+                self.high_contrast = true;
+            }
+            AppearancePreset::LargeText => {
+                self.density = UiDensity::Comfortable;
+                self.list_font_size = 15.5;
+                self.preview_font_size = 15.0;
+                self.high_contrast = false;
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PasteBehavior {
     /// Follow settings (auto paste if enabled, plain text if enabled).
@@ -365,12 +476,14 @@ pub struct AppSettings {
 
     // Appearance
     pub theme_mode: ThemeMode,
+    pub appearance: AppearanceSettings,
     pub popup_position: PopupPosition,
     pub pin_position: PinPosition,
     pub match_highlight: MatchHighlight,
     pub show_special_symbols: bool,
     pub show_tray_icon: bool,
     pub show_clipboard_in_menubar: bool,
+    pub tray_recent_count: usize,
     pub search_box_visibility: SearchBoxVisibility,
     pub show_source_app_badge: bool,
     pub show_hex_color_swatch: bool,
@@ -425,12 +538,14 @@ impl Default for AppSettings {
             sort_order: SortOrder::LastCopiedAt,
 
             theme_mode: ThemeMode::System,
+            appearance: AppearanceSettings::default(),
             popup_position: PopupPosition::Cursor,
             pin_position: PinPosition::Bottom,
             match_highlight: MatchHighlight::Bold,
             show_special_symbols: true,
             show_tray_icon: true,
             show_clipboard_in_menubar: false,
+            tray_recent_count: 6,
             search_box_visibility: SearchBoxVisibility::Always,
             show_source_app_badge: true,
             show_hex_color_swatch: true,

@@ -162,6 +162,10 @@ pub fn reveal_in_file_manager(path: &Path) {
     imp::reveal_in_file_manager(path);
 }
 
+pub fn open_directory(path: &Path) {
+    imp::open_directory(path);
+}
+
 pub fn open_url(url: &str) {
     if !url.chars().any(char::is_control)
         && (url.starts_with("https://") || url.starts_with("http://"))

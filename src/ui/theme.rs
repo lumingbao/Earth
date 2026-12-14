@@ -1,4 +1,4 @@
-use crate::model::{MatchHighlight, ThemeMode};
+use crate::model::{AppearanceSettings, MatchHighlight, ThemeMode};
 use crate::search::MatchMask;
 use egui::epaint::FontColorTransferFunction;
 use egui::epaint::text::{FontData, FontFamily, FontInsert, FontPriority, InsertFontFamily};
@@ -100,13 +100,22 @@ pub struct EarthPalette {
 }
 
 impl EarthPalette {
+    #[cfg(test)]
     pub fn resolve(mode: ThemeMode, system_dark: bool) -> Self {
+        Self::resolve_with_appearance(mode, system_dark, &AppearanceSettings::default())
+    }
+
+    pub fn resolve_with_appearance(
+        mode: ThemeMode,
+        system_dark: bool,
+        appearance: &AppearanceSettings,
+    ) -> Self {
         let dark = match mode {
             ThemeMode::Dark => true,
             ThemeMode::Light => false,
             ThemeMode::System => system_dark,
         };
-        if dark {
+        let mut palette = if dark {
             // macOS Dark Mode (Apple HIG): neutral charcoal/graphite elevation + System Blue (#0A84FF)
             Self {
                 is_dark: true,
@@ -184,7 +193,74 @@ impl EarthPalette {
                 keycap_text: Color32::from_rgb(110, 110, 115), // #6E6E73 Apple secondary gray
                 on_accent: Color32::from_rgb(255, 255, 255),
             }
+        };
+
+        if appearance.high_contrast {
+            if palette.is_dark {
+                palette.window_bg = Color32::from_rgb(16, 16, 18);
+                palette.surface_bg = Color32::from_rgb(24, 24, 28);
+                palette.card_bg = Color32::from_rgb(38, 38, 44);
+                palette.border = Color32::from_rgb(132, 132, 142);
+                palette.border_subtle = Color32::from_rgb(92, 92, 102);
+                palette.text_primary = Color32::from_rgb(255, 255, 255);
+                palette.text_secondary = Color32::from_rgb(212, 212, 220);
+                palette.text_muted = Color32::from_rgb(174, 174, 184);
+            } else {
+                palette.window_bg = Color32::from_rgb(252, 252, 254);
+                palette.surface_bg = Color32::from_rgb(255, 255, 255);
+                palette.card_bg = Color32::from_rgb(226, 226, 232);
+                palette.border = Color32::from_rgb(110, 110, 120);
+                palette.border_subtle = Color32::from_rgb(156, 156, 166);
+                palette.text_primary = Color32::from_rgb(0, 0, 0);
+                palette.text_secondary = Color32::from_rgb(48, 48, 56);
+                palette.text_muted = Color32::from_rgb(76, 76, 86);
+            }
         }
+
+        let trimmed = appearance.accent_color.trim();
+        if !trimmed.is_empty()
+            && let Some(raw_accent) = parse_hex_color32(trimmed)
+        {
+            palette.apply_custom_accent(raw_accent);
+        }
+
+        palette
+    }
+
+    fn apply_custom_accent(&mut self, raw_accent: Color32) {
+        let accent = ensure_min_contrast(raw_accent, self.surface_bg, 3.0, self.is_dark);
+        let accent_text = ensure_min_contrast(raw_accent, self.surface_bg, 4.5, self.is_dark);
+        let on_accent =
+            if contrast_ratio(Color32::WHITE, accent) >= contrast_ratio(Color32::BLACK, accent) {
+                Color32::WHITE
+            } else {
+                Color32::BLACK
+            };
+        let accent_hover = if self.is_dark {
+            mix_color(accent, Color32::WHITE, 0.16)
+        } else {
+            mix_color(accent, Color32::WHITE, 0.12)
+        };
+        let accent_active = mix_color(accent, Color32::BLACK, 0.14);
+        let accent_soft = if self.is_dark {
+            mix_color(self.surface_bg, accent, 0.22)
+        } else {
+            mix_color(self.surface_bg, accent, 0.12)
+        };
+        let border_strong = if self.is_dark {
+            mix_color(accent, Color32::WHITE, 0.18)
+        } else {
+            mix_color(accent, Color32::WHITE, 0.35)
+        };
+
+        self.accent = accent;
+        self.accent_hover = accent_hover;
+        self.accent_active = accent_active;
+        self.accent_soft = accent_soft;
+        self.accent_text = accent_text;
+        self.row_selected_bg = accent_soft;
+        self.border_strong = border_strong;
+        self.on_accent = on_accent;
     }
 
     pub fn apply_to_ctx(&self, ctx: &egui::Context) {
@@ -460,6 +536,71 @@ pub fn parse_hex_color32(hex: &str) -> Option<Color32> {
     Some(Color32::from_rgba_unmultiplied(
         rgba[0], rgba[1], rgba[2], rgba[3],
     ))
+}
+
+fn srgb_to_linear(channel: u8) -> f32 {
+    let c = f32::from(channel) / 255.0;
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+pub fn relative_luminance(color: Color32) -> f32 {
+    0.2126 * srgb_to_linear(color.r())
+        + 0.7152 * srgb_to_linear(color.g())
+        + 0.0722 * srgb_to_linear(color.b())
+}
+
+/// WCAG 2.1 contrast ratio in `[1.0, 21.0]`.
+pub fn contrast_ratio(a: Color32, b: Color32) -> f32 {
+    let la = relative_luminance(a);
+    let lb = relative_luminance(b);
+    let (hi, lo) = if la >= lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
+fn mix_color(a: Color32, b: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let blend = |x: u8, y: u8| -> u8 {
+        (f32::from(x) * (1.0 - t) + f32::from(y) * t)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    Color32::from_rgb(
+        blend(a.r(), b.r()),
+        blend(a.g(), b.g()),
+        blend(a.b(), b.b()),
+    )
+}
+
+fn ensure_min_contrast(fg: Color32, bg: Color32, min_ratio: f32, is_dark_bg: bool) -> Color32 {
+    if contrast_ratio(fg, bg) >= min_ratio {
+        return fg;
+    }
+    let target = if is_dark_bg {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    let mut low = 0.0f32;
+    let mut high = 1.0f32;
+    for _ in 0..14 {
+        let mid = (low + high) * 0.5;
+        let candidate = mix_color(fg, target, mid);
+        if contrast_ratio(candidate, bg) >= min_ratio {
+            high = mid;
+        } else {
+            low = mid;
+        }
+    }
+    mix_color(fg, target, high)
+}
+
+pub fn accent_contrast_against_surface(hex: &str, surface_bg: Color32) -> Option<f32> {
+    let color = parse_hex_color32(hex.trim())?;
+    Some(contrast_ratio(color, surface_bg))
 }
 
 /// Installs crisp native system UI & CJK fonts (`PingFang SC` + `Menlo` on macOS,
@@ -1050,5 +1191,42 @@ mod tests {
                 "cross stroke midpoint {mid:?} must equal button center {c:?}"
             );
         }
+    }
+
+    #[test]
+    fn custom_accent_enforces_wcag_aa_text_contrast_in_light_and_dark_modes() {
+        let appearance = AppearanceSettings {
+            accent_color: "#FFEE55".into(), // Very bright yellow: fails contrast on white
+            ..AppearanceSettings::default()
+        };
+        let light = EarthPalette::resolve_with_appearance(ThemeMode::Light, false, &appearance);
+        assert!(
+            contrast_ratio(light.accent_text, light.surface_bg) >= 4.5,
+            "light accent_text contrast must meet WCAG AA"
+        );
+        assert!(
+            contrast_ratio(light.accent, light.surface_bg) >= 3.0,
+            "light accent contrast must meet 3:1 UI component ratio"
+        );
+
+        let dark_appearance = AppearanceSettings {
+            accent_color: "#1B1E4F".into(), // Very dark navy: fails contrast on dark surface
+            ..AppearanceSettings::default()
+        };
+        let dark = EarthPalette::resolve_with_appearance(ThemeMode::Dark, true, &dark_appearance);
+        assert!(
+            contrast_ratio(dark.accent_text, dark.surface_bg) >= 4.5,
+            "dark accent_text contrast must meet WCAG AA"
+        );
+        assert!(
+            contrast_ratio(dark.accent, dark.surface_bg) >= 3.0,
+            "dark accent contrast must meet 3:1 UI component ratio"
+        );
+
+        let mut hc = AppearanceSettings::default();
+        hc.apply_preset(crate::model::AppearancePreset::HighContrast);
+        let hc_light = EarthPalette::resolve_with_appearance(ThemeMode::Light, false, &hc);
+        assert!(contrast_ratio(hc_light.text_primary, hc_light.surface_bg) >= 15.0);
+        assert!(contrast_ratio(hc_light.accent_text, hc_light.surface_bg) >= 4.5);
     }
 }

@@ -94,6 +94,7 @@ pub enum ViewMode {
 enum BackupEvent {
     Exported(Result<PathBuf, String>),
     Imported(Result<ImportSummary, String>),
+    Migrated(Result<crate::storage::MigrateSummary, String>),
 }
 
 pub struct EarthApp {
@@ -139,7 +140,7 @@ pub struct EarthApp {
     prev_app: Option<ActiveAppInfo>,
     quitting: bool,
     dialog_open: bool,
-    last_applied_theme: Option<(ThemeMode, bool, u32)>,
+    last_applied_theme: Option<(ThemeMode, bool, u32, String, bool)>,
     cached_palette: EarthPalette,
     cached_accessibility: bool,
     last_accessibility_check: Instant,
@@ -171,6 +172,7 @@ impl EarthApp {
         let (paste_tx, paste_rx) = std::sync::mpsc::channel();
         let (backup_tx, backup_rx) = std::sync::mpsc::channel();
         if settings.launch_at_login
+            && !storage.is_portable()
             && let Err(error) = platform::refresh_autostart_if_enabled()
         {
             startup_errors.push(error);
@@ -255,6 +257,8 @@ impl EarthApp {
         popup_state.service_error = service_error.clone();
         let settings_state = SettingsState {
             service_error,
+            data_dir: storage.base_dir().to_path_buf(),
+            data_dir_mode: storage.data_dir_mode(),
             ..Default::default()
         };
         let start_hidden = start_hidden && startup_errors.is_empty();
@@ -293,7 +297,11 @@ impl EarthApp {
         let initial_system_dark = platform::system_is_dark()
             .or_else(|| cc.egui_ctx.system_theme().map(|t| t == egui::Theme::Dark))
             .unwrap_or(false);
-        let cached_palette = EarthPalette::resolve(settings.theme_mode, initial_system_dark);
+        let cached_palette = EarthPalette::resolve_with_appearance(
+            settings.theme_mode,
+            initial_system_dark,
+            &settings.appearance,
+        );
         let cached_accessibility = platform::has_accessibility_permission();
         let mut app = Self {
             storage,
@@ -442,16 +450,54 @@ impl EarthApp {
         } else {
             None
         };
-        if let Some(tray) = &mut self.tray {
-            let result = tray.sync_state(
+        let recent_count = self
+            .settings
+            .tray_recent_count
+            .min(crate::tray::MAX_TRAY_RECENT_ITEMS);
+        let recent_entries: Vec<crate::tray::TrayRecentEntry> = if recent_count > 0 {
+            let mut ordered: Vec<&ClipItem> = self.items.iter().map(|it| it.as_ref()).collect();
+            ordered.sort_by(|a, b| match self.settings.sort_order {
+                crate::model::SortOrder::LastCopiedAt => b
+                    .last_copied_at
+                    .cmp(&a.last_copied_at)
+                    .then_with(|| b.id.cmp(&a.id)),
+                crate::model::SortOrder::FirstCopiedAt => b
+                    .first_copied_at
+                    .cmp(&a.first_copied_at)
+                    .then_with(|| b.id.cmp(&a.id)),
+                crate::model::SortOrder::CopyCount => b
+                    .copy_count
+                    .cmp(&a.copy_count)
+                    .then_with(|| b.last_copied_at.cmp(&a.last_copied_at))
+                    .then_with(|| b.id.cmp(&a.id)),
+            });
+            ordered
+                .into_iter()
+                .take(recent_count)
+                .map(|item| crate::tray::TrayRecentEntry {
+                    id: item.id,
+                    label: crate::tray::format_tray_recent_label(
+                        item,
+                        self.settings.enable_privacy_masking,
+                    ),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let sync_result = if let Some(tray) = &mut self.tray {
+            tray.sync_recent_items(recent_count > 0, &recent_entries);
+            tray.sync_state(
                 self.settings.show_tray_icon,
                 self.settings.paused,
                 self.settings.ignore_next_event,
                 preview.as_deref(),
-            );
-            if let Err(error) = result {
-                self.record_service_error(&error);
-            }
+            )
+        } else {
+            Ok(())
+        };
+        if let Err(error) = sync_result {
+            self.record_service_error(&error);
         }
     }
 
@@ -1063,6 +1109,17 @@ impl EarthApp {
                 BackupEvent::Imported(Err(e)) => {
                     self.report_error(e);
                 }
+                BackupEvent::Migrated(Ok(summary)) => {
+                    let path = summary.target_dir.display().to_string();
+                    let images = summary.image_files.to_string();
+                    self.settings_state.set_status_message(
+                        tf("app.migrate_ok", &[("path", &path), ("images", &images)]),
+                        false,
+                    );
+                }
+                BackupEvent::Migrated(Err(e)) => {
+                    self.report_error(tf("app.migrate_failed", &[("error", &e)]));
+                }
             }
         }
         while let Ok(result) = self.history.rx.try_recv() {
@@ -1249,6 +1306,14 @@ impl EarthApp {
                         self.show_popup(ctx, ViewMode::Launcher, pos);
                     }
                 }
+                TrayAction::PasteRecentItem(id) => {
+                    if !self.visible
+                        && let Some(active) = platform::capture_frontmost_app()
+                    {
+                        self.prev_app = Some(active);
+                    }
+                    self.handle_paste_item(ctx, id, PasteBehavior::Default);
+                }
                 TrayAction::TogglePause => {
                     self.settings.paused = !self.settings.paused;
                     self.persist_settings();
@@ -1342,9 +1407,19 @@ impl eframe::App for EarthApp {
             .or_else(|| ctx.system_theme().map(|t| t == egui::Theme::Dark))
             .unwrap_or(false);
         let ppp_key = (ctx.pixels_per_point() * 100.0).round() as u32;
-        let theme_key = (self.settings.theme_mode, system_dark, ppp_key);
-        if self.last_applied_theme != Some(theme_key) {
-            self.cached_palette = EarthPalette::resolve(self.settings.theme_mode, system_dark);
+        let theme_key = (
+            self.settings.theme_mode,
+            system_dark,
+            ppp_key,
+            self.settings.appearance.accent_color.clone(),
+            self.settings.appearance.high_contrast,
+        );
+        if self.last_applied_theme.as_ref() != Some(&theme_key) {
+            self.cached_palette = EarthPalette::resolve_with_appearance(
+                self.settings.theme_mode,
+                system_dark,
+                &self.settings.appearance,
+            );
             self.cached_palette.apply_to_ctx(&ctx);
             self.last_applied_theme = Some(theme_key);
         }
@@ -1505,6 +1580,102 @@ impl eframe::App for EarthApp {
                                         PopupAction::DeleteItem(id) => {
                                             self.finish_history_write(self.storage.delete_item(id));
                                         }
+                                        PopupAction::BatchDelete(ids) => {
+                                            match self.storage.delete_items(&ids) {
+                                                Ok(deleted) => {
+                                                    self.popup_state.clear_multi_select();
+                                                    self.reload_items();
+                                                    let n = deleted.to_string();
+                                                    self.popup_state.set_status_banner(
+                                                        tf("app.batch_deleted", &[("count", &n)]),
+                                                        false,
+                                                    );
+                                                    ctx.request_repaint();
+                                                }
+                                                Err(err) => self.report_error(err),
+                                            }
+                                        }
+                                        PopupAction::BatchSetPinned { ids, pinned } => {
+                                            match self.storage.set_items_pinned(&ids, pinned) {
+                                                Ok(updated) => {
+                                                    self.popup_state.clear_multi_select();
+                                                    self.reload_items();
+                                                    let n = updated.to_string();
+                                                    let key = if pinned {
+                                                        "app.batch_pinned"
+                                                    } else {
+                                                        "app.batch_unpinned"
+                                                    };
+                                                    self.popup_state.set_status_banner(
+                                                        tf(key, &[("count", &n)]),
+                                                        false,
+                                                    );
+                                                    ctx.request_repaint();
+                                                }
+                                                Err(err) => self.report_error(err),
+                                            }
+                                        }
+                                        PopupAction::BatchSetCollection { ids, collection_id } => {
+                                            match self
+                                                .storage
+                                                .set_items_collection(&ids, collection_id)
+                                            {
+                                                Ok(updated) => {
+                                                    self.popup_state.clear_multi_select();
+                                                    self.reload_items();
+                                                    let n = updated.to_string();
+                                                    self.popup_state.set_status_banner(
+                                                        tf(
+                                                            "app.batch_collection_updated",
+                                                            &[("count", &n)],
+                                                        ),
+                                                        false,
+                                                    );
+                                                    ctx.request_repaint();
+                                                }
+                                                Err(err) => self.report_error(err),
+                                            }
+                                        }
+                                        PopupAction::BatchCopyJoined(ids) => {
+                                            let mut parts = Vec::new();
+                                            for id in ids {
+                                                let item = self.storage.item(id).ok();
+                                                if let Some(it) = item
+                                                    && it.kind == crate::model::ClipKind::Text
+                                                    && let Some(ref text) = it.text_content
+                                                {
+                                                    let blocked = self.settings.enable_privacy_masking
+                                                        && it.is_sensitive()
+                                                        && !self
+                                                            .popup_state
+                                                            .revealed_sensitive_ids
+                                                            .contains(&id);
+                                                    if !blocked {
+                                                        parts.push(text.clone());
+                                                    }
+                                                }
+                                            }
+                                            if parts.is_empty() {
+                                                self.popup_state.set_status_banner(
+                                                    t("app.batch_copy_empty"),
+                                                    true,
+                                                );
+                                                ctx.request_repaint();
+                                            } else {
+                                                let joined_count = parts.len().to_string();
+                                                let joined = parts.join("\n");
+                                                self.popup_state.clear_multi_select();
+                                                self.handle_paste_transformed(&ctx, joined, false);
+                                                self.popup_state.set_status_banner(
+                                                    tf(
+                                                        "app.batch_copied",
+                                                        &[("count", &joined_count)],
+                                                    ),
+                                                    false,
+                                                );
+                                                ctx.request_repaint();
+                                            }
+                                        }
                                         PopupAction::ClearUnpinned => {
                                             if let Err(err) = self.clear_history(false) {
                                                 self.report_error(err);
@@ -1650,23 +1821,32 @@ impl eframe::App for EarthApp {
                                             }
                                         }
                                         SettingsAction::ToggleAutostart(enabled) => {
-                                            match platform::sync_autostart(enabled) {
-                                                Ok(()) => {
-                                                    self.settings_state.set_status_message(
-                                                        if enabled {
-                                                            t("app.autostart_enabled")
-                                                        } else {
-                                                            t("app.autostart_disabled")
-                                                        },
-                                                        false,
-                                                    );
+                                            if self.storage.is_portable() {
+                                                self.settings.launch_at_login = false;
+                                                self.settings_state.set_status_message(
+                                                    t("settings.general.autostart_portable_disabled"),
+                                                    true,
+                                                );
+                                            } else {
+                                                match platform::sync_autostart(enabled) {
+                                                    Ok(()) => {
+                                                        self.settings_state.set_status_message(
+                                                            if enabled {
+                                                                t("app.autostart_enabled")
+                                                            } else {
+                                                                t("app.autostart_disabled")
+                                                            },
+                                                            false,
+                                                        );
+                                                    }
+                                                    Err(e) => {
+                                                        self.settings.launch_at_login = !enabled;
+                                                        self.settings_state
+                                                            .set_status_message(e, true);
+                                                    }
                                                 }
-                                                Err(e) => {
-                                                    self.settings.launch_at_login = !enabled;
-                                                    self.settings_state.set_status_message(e, true);
-                                                }
+                                                self.persist_settings();
                                             }
-                                            self.persist_settings();
                                         }
                                         SettingsAction::ClearHistory(include_pinned) => {
                                             match self.clear_history(include_pinned) {
@@ -1746,6 +1926,42 @@ impl eframe::App for EarthApp {
                                                                 });
                                                             let _ =
                                                                 tx.send(BackupEvent::Imported(res));
+                                                            repaint.request_repaint();
+                                                        });
+                                                }
+                                            }
+                                        }
+                                        SettingsAction::OpenDataDir => {
+                                            platform::open_directory(self.storage.base_dir());
+                                        }
+                                        SettingsAction::MigrateDataDir => {
+                                            if !self.settings_state.backup_busy {
+                                                self.dialog_open = true;
+                                                let picked =
+                                                    rfd::FileDialog::new().pick_folder();
+                                                self.dialog_open = false;
+                                                if let Some(target_dir) = picked {
+                                                    self.settings_state.backup_busy = true;
+                                                    self.settings_state.set_status_message(
+                                                        t("app.migrate_running"),
+                                                        false,
+                                                    );
+                                                    let base_dir =
+                                                        self.storage.base_dir().to_path_buf();
+                                                    let tx = self.backup_tx.clone();
+                                                    let repaint = ctx.clone();
+                                                    let _ = std::thread::Builder::new()
+                                                        .name("earth-data-migrate".into())
+                                                        .spawn(move || {
+                                                            let res =
+                                                                Storage::open_existing_in_dir(
+                                                                    &base_dir,
+                                                                )
+                                                                .and_then(|s| {
+                                                                    s.migrate_data_to(&target_dir)
+                                                                });
+                                                            let _ =
+                                                                tx.send(BackupEvent::Migrated(res));
                                                             repaint.request_repaint();
                                                         });
                                                 }
@@ -1883,6 +2099,7 @@ fn prepare_launcher_reopen(was_visible: bool, state: &mut PopupState, search_dir
     state.inline_edit_text = None;
     state.inline_edit_note = None;
     state.qr_preview_id = None;
+    state.clear_multi_select();
 }
 
 fn newest_result_id(results: &[SearchResultItem]) -> Option<i64> {

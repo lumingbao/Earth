@@ -209,6 +209,7 @@ fn masking_consistently_protects_list_preview_editor_and_transform_output() {
                 render_item_row(
                     ui,
                     &result,
+                    std::slice::from_ref(&result),
                     None,
                     true,
                     &settings,
@@ -222,6 +223,7 @@ fn masking_consistently_protects_list_preview_editor_and_transform_output() {
                     Some(&item),
                     None,
                     masking,
+                    12.5,
                     &[],
                     &mut state,
                     &palette,
@@ -736,6 +738,7 @@ fn selected_row_bar_vertically_centered_and_hover_uses_pointing_hand() {
                         let resp = render_item_row(
                             ui,
                             &res,
+                            std::slice::from_ref(&res),
                             Some(1),
                             true,
                             &settings,
@@ -876,6 +879,7 @@ fn single_click_vs_double_click_copy_mode_avoids_workbench_conflict() {
                                 let _ = render_item_row(
                                     ui,
                                     &res,
+                                    std::slice::from_ref(&res),
                                     Some(1),
                                     selected,
                                     settings,
@@ -1026,6 +1030,7 @@ fn qr_preview_hides_duplicate_text_below() {
                                     Some(&results[0].item),
                                     None,
                                     true,
+                                    12.5,
                                     &collections,
                                     state,
                                     &palette,
@@ -1268,6 +1273,7 @@ fn image_files_and_text_rows_have_uniform_height_and_loaded_thumbnail() {
                                 let resp = render_item_row(
                                     ui,
                                     res,
+                                    &results,
                                     Some(i + 1),
                                     i == 0,
                                     &settings,
@@ -2693,4 +2699,70 @@ fn truncated_item_resolves_full_text_in_workbench_and_english_toolbar_wraps_clea
             "English workbench action toolbar must wrap cleanly without overflowing card/viewport: max_text_right={max_text_right} max_right={max_right}"
         );
     });
+}
+
+#[test]
+fn multi_select_toggle_range_select_all_and_escape() {
+    let make_res = |id: i64, text: &str| {
+        let mut item = safety_test_item();
+        item.id = id;
+        item.sensitive_label = None;
+        item.text_content = Some(text.to_string());
+        SearchResultItem {
+            item: Arc::new(item),
+            score: 0,
+            matched_indices: MatchMask::default(),
+            display_text: Some(text.into()),
+        }
+    };
+    let results = vec![
+        make_res(10, "alpha"),
+        make_res(20, "beta"),
+        make_res(30, "gamma"),
+        make_res(40, "delta"),
+    ];
+    let mut state = PopupState::default();
+    state.select_item(Some(10));
+    assert!(!state.is_multi_select());
+
+    // Cmd/Ctrl+click on item 30 seeds prior focus (10) + toggles 30
+    state.toggle_multi_select(30);
+    assert!(state.is_multi_select());
+    assert_eq!(state.ordered_selected_ids(&results), vec![10, 30]);
+
+    // Shift+click from anchor (30) to 10 selects range 10..=30
+    state.range_select(10, &results);
+    assert_eq!(state.ordered_selected_ids(&results), vec![10, 20, 30]);
+
+    // Select all selects every filtered item
+    state.select_all_results(&results);
+    assert_eq!(state.ordered_selected_ids(&results), vec![10, 20, 30, 40]);
+
+    // Pressing Escape exits multi-select before hiding the popup
+    let ctx = egui::Context::default();
+    let mut settings = AppSettings::default();
+    let collections = Vec::new();
+    let mut actions = Vec::new();
+    let mut raw = egui::RawInput::default();
+    raw.events.push(egui::Event::Key {
+        key: Key::Escape,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::NONE,
+    });
+    let mut out = ctx.run_ui(raw, |ui| {
+        let ctx = ui.ctx().clone();
+        handle_popup_keyboard(
+            &ctx,
+            &mut settings,
+            &results,
+            &collections,
+            &mut state,
+            &mut actions,
+        );
+    });
+    out.textures_delta.clear();
+    assert!(!state.is_multi_select());
+    assert!(actions.is_empty());
 }

@@ -55,6 +55,8 @@ pub(super) fn handle_popup_keyboard(
         } else if editing_workbench {
             state.inline_edit_text = None;
             state.inline_edit_note = None;
+        } else if state.is_multi_select() {
+            state.clear_multi_select();
         } else if !state.search_query.is_empty() {
             state.search_query.clear();
             state.request_search_focus = true;
@@ -279,29 +281,58 @@ pub(super) fn handle_popup_keyboard(
         }
     }
 
-    // Pin, Delete, Preview, Settings, Clear, Quit shortcuts
+    // Pin, Delete, Preview, Settings, Clear, Quit, and Select-All shortcuts
     let allow_item_shortcuts =
         !state.search_focused && !state.request_search_focus && !ctx.egui_wants_keyboard_input();
-    let (pin_hit, del_hit, preview_hit, settings_hit, clear_hit, quit_hit) = ctx.input_mut(|i| {
-        let pin = allow_item_shortcuts && consume_egui_shortcut(i, &settings.hotkey_pin);
-        let del = allow_item_shortcuts && consume_egui_shortcut(i, &settings.hotkey_delete);
-        let prev = allow_item_shortcuts && consume_egui_shortcut(i, &settings.hotkey_preview);
-        #[cfg(target_os = "macos")]
-        let (prefs_key, clear_key, quit_key) = ("Super+Comma", "Super+Alt+Backspace", "Super+Q");
-        #[cfg(not(target_os = "macos"))]
-        let (prefs_key, clear_key, quit_key) = ("Ctrl+Comma", "Ctrl+Alt+Backspace", "Ctrl+Q");
+    let (select_all_hit, pin_hit, del_hit, preview_hit, settings_hit, clear_hit, quit_hit) = ctx
+        .input_mut(|i| {
+            let select_all = allow_item_shortcuts
+                && (i.consume_key(Modifiers::COMMAND, Key::A)
+                    || i.consume_key(Modifiers::MAC_CMD, Key::A)
+                    || i.consume_key(Modifiers::CTRL, Key::A));
+            let pin = allow_item_shortcuts && consume_egui_shortcut(i, &settings.hotkey_pin);
+            let del = allow_item_shortcuts && consume_egui_shortcut(i, &settings.hotkey_delete);
+            let prev = allow_item_shortcuts && consume_egui_shortcut(i, &settings.hotkey_preview);
+            #[cfg(target_os = "macos")]
+            let (prefs_key, clear_key, quit_key) =
+                ("Super+Comma", "Super+Alt+Backspace", "Super+Q");
+            #[cfg(not(target_os = "macos"))]
+            let (prefs_key, clear_key, quit_key) = ("Ctrl+Comma", "Ctrl+Alt+Backspace", "Ctrl+Q");
 
-        let prefs = consume_egui_shortcut(i, prefs_key);
-        let clear = allow_item_shortcuts && consume_egui_shortcut(i, clear_key);
-        let quit = consume_egui_shortcut(i, quit_key);
-        (pin, del, prev, prefs, clear, quit)
-    });
+            let prefs = consume_egui_shortcut(i, prefs_key);
+            let clear = allow_item_shortcuts && consume_egui_shortcut(i, clear_key);
+            let quit = consume_egui_shortcut(i, quit_key);
+            (select_all, pin, del, prev, prefs, clear, quit)
+        });
 
-    if pin_hit && let Some(id) = state.selected_id {
-        actions.push(PopupAction::TogglePin(id));
+    if select_all_hit && results.len() > 1 {
+        state.select_all_results(results);
+        ctx.request_repaint();
     }
-    if del_hit && let Some(id) = state.selected_id {
-        actions.push(PopupAction::DeleteItem(id));
+    if pin_hit {
+        if state.is_multi_select() {
+            let ids = state.ordered_selected_ids(results);
+            let all_pinned = ids.iter().all(|id| {
+                results
+                    .iter()
+                    .find(|r| r.item.id == *id)
+                    .is_some_and(|r| r.item.pinned)
+            });
+            actions.push(PopupAction::BatchSetPinned {
+                ids,
+                pinned: !all_pinned,
+            });
+        } else if let Some(id) = state.selected_id {
+            actions.push(PopupAction::TogglePin(id));
+        }
+    }
+    if del_hit {
+        if state.is_multi_select() {
+            state.confirm_batch_delete = true;
+            ctx.request_repaint();
+        } else if let Some(id) = state.selected_id {
+            actions.push(PopupAction::DeleteItem(id));
+        }
     }
     if preview_hit {
         state.toggle_preview();

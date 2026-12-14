@@ -1,5 +1,121 @@
 use super::*;
 
+pub(super) fn render_batch_bar(
+    ui: &mut Ui,
+    results: &[SearchResultItem],
+    collections: &[Collection],
+    state: &mut PopupState,
+    palette: &EarthPalette,
+    actions: &mut Vec<PopupAction>,
+) {
+    let ordered_ids = state.ordered_selected_ids(results);
+    let count_s = ordered_ids.len().to_string();
+    let all_pinned = ordered_ids.iter().all(|id| {
+        results
+            .iter()
+            .find(|r| r.item.id == *id)
+            .is_some_and(|r| r.item.pinned)
+    });
+
+    ui.separator();
+    ui.horizontal(|ui| {
+        egui::Frame::NONE
+            .fill(palette.accent_soft)
+            .corner_radius(CornerRadius::same(255))
+            .inner_margin(egui::Margin::symmetric(8, 2))
+            .show(ui, |ui| {
+                ui.label(
+                    RichText::new(tf("batch.selected_count", &[("count", &count_s)]))
+                        .size(11.5)
+                        .strong()
+                        .color(palette.accent_text),
+                );
+            });
+
+        if dismiss_button(ui)
+            .on_hover_text(t("batch.clear_selection"))
+            .clicked()
+        {
+            state.clear_multi_select();
+            return;
+        }
+
+        let bar_btn = |ui: &mut Ui, label: RichText| {
+            padded_button(
+                ui,
+                egui::Button::new(label)
+                    .fill(palette.surface_bg)
+                    .stroke(Stroke::new(1.0, palette.border_subtle))
+                    .corner_radius(CornerRadius::same(255)),
+                vec2(8.0, 4.0),
+            )
+        };
+
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if state.confirm_batch_delete {
+                if bar_btn(ui, RichText::new(t("batch.cancel")).size(11.5)).clicked() {
+                    state.confirm_batch_delete = false;
+                }
+                let confirm_btn = egui::Button::new(
+                    RichText::new(tf("batch.confirm_delete", &[("count", &count_s)]))
+                        .size(11.5)
+                        .color(palette.on_accent),
+                )
+                .fill(palette.danger)
+                .stroke(Stroke::NONE)
+                .corner_radius(CornerRadius::same(255));
+                if padded_button(ui, confirm_btn, vec2(10.0, 4.0)).clicked() {
+                    actions.push(PopupAction::BatchDelete(ordered_ids.clone()));
+                    state.clear_multi_select();
+                }
+            } else {
+                if bar_btn(
+                    ui,
+                    RichText::new(t("batch.delete"))
+                        .size(11.5)
+                        .color(palette.danger),
+                )
+                .clicked()
+                {
+                    state.confirm_batch_delete = true;
+                }
+                ui.menu_button(RichText::new(t("batch.collection")).size(11.5), |ui| {
+                    if ui.button(t("context.remove_from_collection")).clicked() {
+                        actions.push(PopupAction::BatchSetCollection {
+                            ids: ordered_ids.clone(),
+                            collection_id: None,
+                        });
+                        ui.close();
+                    }
+                    for col in collections {
+                        if ui.button(&col.name).clicked() {
+                            actions.push(PopupAction::BatchSetCollection {
+                                ids: ordered_ids.clone(),
+                                collection_id: Some(col.id),
+                            });
+                            ui.close();
+                        }
+                    }
+                });
+                let pin_lbl = if all_pinned {
+                    t("batch.unpin")
+                } else {
+                    t("batch.pin")
+                };
+                if bar_btn(ui, RichText::new(pin_lbl).size(11.5)).clicked() {
+                    actions.push(PopupAction::BatchSetPinned {
+                        ids: ordered_ids.clone(),
+                        pinned: !all_pinned,
+                    });
+                }
+                if bar_btn(ui, RichText::new(t("batch.copy_joined")).size(11.5)).clicked() {
+                    actions.push(PopupAction::BatchCopyJoined(ordered_ids.clone()));
+                }
+            }
+        });
+    });
+}
+
 pub(super) fn render_footer(
     ui: &mut Ui,
     settings: &AppSettings,

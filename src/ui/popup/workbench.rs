@@ -6,6 +6,7 @@ pub(super) fn render_preview_pane(
     item: Option<&Arc<ClipItem>>,
     load_full_item: Option<&dyn Fn(i64) -> Option<ClipItem>>,
     privacy_masking: bool,
+    preview_font_size: f32,
     collections: &[Collection],
     state: &mut PopupState,
     palette: &EarthPalette,
@@ -396,7 +397,7 @@ pub(super) fn render_preview_pane(
                                         ui.visuals_mut().widgets.active.corner_radius = r;
                                         ui.add(
                                             egui::TextEdit::multiline(edit_buf)
-                                                .font(FontId::monospace(12.2))
+                                                .font(FontId::monospace(preview_font_size))
                                                 .margin(egui::Margin::same(10))
                                                 .desired_width(f32::INFINITY)
                                                 .desired_rows(8),
@@ -474,7 +475,7 @@ pub(super) fn render_preview_pane(
                                 ui.add(
                                     egui::Label::new(
                                         RichText::new(display)
-                                            .font(FontId::monospace(12.2))
+                                            .font(FontId::monospace(preview_font_size))
                                             .color(palette.text_primary),
                                     )
                                     .wrap(),

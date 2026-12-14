@@ -64,6 +64,10 @@ pub fn reveal_in_file_manager(path: &Path) {
     let _ = std::process::Command::new("xdg-open").arg(target).spawn();
 }
 
+pub fn open_directory(path: &Path) {
+    let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+}
+
 pub fn open_url(url: &str) {
     let _ = std::process::Command::new("xdg-open").arg(url).spawn();
 }

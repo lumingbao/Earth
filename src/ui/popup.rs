@@ -70,6 +70,16 @@ pub enum PopupAction {
         paste_after: bool,
     },
     DeleteItem(i64),
+    BatchDelete(Vec<i64>),
+    BatchSetPinned {
+        ids: Vec<i64>,
+        pinned: bool,
+    },
+    BatchSetCollection {
+        ids: Vec<i64>,
+        collection_id: Option<i64>,
+    },
+    BatchCopyJoined(Vec<i64>),
     ClearUnpinned,
     OpenSettings,
     TogglePause,
@@ -106,6 +116,9 @@ pub struct PopupState {
     pub search_query: String,
     pub filter: CategoryFilter,
     pub selected_id: Option<i64>,
+    pub selected_ids: HashSet<i64>,
+    pub selection_anchor_id: Option<i64>,
+    pub confirm_batch_delete: bool,
     pub preview_open: bool,
     pub window_pinned: bool,
     pub workbench_side: WorkbenchSide,
@@ -147,6 +160,9 @@ impl Default for PopupState {
             search_query: String::new(),
             filter: CategoryFilter::All,
             selected_id: None,
+            selected_ids: HashSet::new(),
+            selection_anchor_id: None,
+            confirm_batch_delete: false,
             preview_open: false,
             window_pinned: false,
             workbench_side: WorkbenchSide::Right,
@@ -215,6 +231,98 @@ impl PopupState {
         if self.selected_id != selected_id {
             self.clear_sensitive_context();
             self.selected_id = selected_id;
+        }
+    }
+
+    pub fn is_multi_select(&self) -> bool {
+        self.selected_ids.len() > 1
+    }
+
+    pub fn clear_multi_select(&mut self) {
+        self.selected_ids.clear();
+        self.confirm_batch_delete = false;
+    }
+
+    pub fn toggle_multi_select(&mut self, id: i64) {
+        if self.selected_ids.is_empty()
+            && let Some(prev) = self.selected_id
+        {
+            self.selected_ids.insert(prev);
+        }
+        if !self.selected_ids.remove(&id) {
+            self.selected_ids.insert(id);
+            self.select_item(Some(id));
+        } else if self.selected_id == Some(id)
+            && let Some(&next) = self.selected_ids.iter().next()
+        {
+            self.select_item(Some(next));
+        }
+        if self.selected_ids.len() <= 1 {
+            self.selected_ids.clear();
+        }
+        self.selection_anchor_id = Some(id);
+        self.confirm_batch_delete = false;
+    }
+
+    pub fn range_select(&mut self, target_id: i64, results: &[SearchResultItem]) {
+        let Some(target_idx) = results.iter().position(|r| r.item.id == target_id) else {
+            return;
+        };
+        let anchor_id = self
+            .selection_anchor_id
+            .or(self.selected_id)
+            .unwrap_or(target_id);
+        let anchor_idx = results
+            .iter()
+            .position(|r| r.item.id == anchor_id)
+            .unwrap_or(target_idx);
+        let (lo, hi) = if anchor_idx <= target_idx {
+            (anchor_idx, target_idx)
+        } else {
+            (target_idx, anchor_idx)
+        };
+        self.selected_ids.clear();
+        for res in &results[lo..=hi] {
+            self.selected_ids.insert(res.item.id);
+        }
+        if self.selected_ids.len() <= 1 {
+            self.selected_ids.clear();
+        }
+        self.selection_anchor_id = Some(anchor_id);
+        self.select_item(Some(target_id));
+        self.confirm_batch_delete = false;
+    }
+
+    pub fn select_all_results(&mut self, results: &[SearchResultItem]) {
+        self.selected_ids.clear();
+        if results.len() > 1 {
+            for res in results {
+                self.selected_ids.insert(res.item.id);
+            }
+            if self.selected_id.is_none() {
+                self.select_item(Some(results[0].item.id));
+            }
+        }
+        self.confirm_batch_delete = false;
+    }
+
+    pub fn ordered_selected_ids(&self, results: &[SearchResultItem]) -> Vec<i64> {
+        results
+            .iter()
+            .filter(|r| self.selected_ids.contains(&r.item.id))
+            .map(|r| r.item.id)
+            .collect()
+    }
+
+    pub fn prune_multi_select(&mut self, results: &[SearchResultItem]) {
+        if self.selected_ids.is_empty() {
+            return;
+        }
+        let valid: HashSet<i64> = results.iter().map(|r| r.item.id).collect();
+        self.selected_ids.retain(|id| valid.contains(id));
+        if self.selected_ids.len() <= 1 {
+            self.selected_ids.clear();
+            self.confirm_batch_delete = false;
         }
     }
 

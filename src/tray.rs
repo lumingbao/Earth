@@ -1,11 +1,61 @@
 use crate::i18n::{t, tf};
+use crate::model::{ClipItem, ClipKind, truncate_chars};
 use crate::platform::TrayPosition;
 use std::sync::mpsc::{self, Receiver};
-use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
+use tray_icon::menu::{
+    CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu,
+};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+pub const MAX_TRAY_RECENT_ITEMS: usize = 15;
+const TRAY_RECENT_LABEL_MAX_CHARS: usize = 42;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrayRecentEntry {
+    pub id: i64,
+    pub label: String,
+}
+
+pub fn format_tray_recent_label(item: &ClipItem, mask_sensitive: bool) -> String {
+    let prefix = if item.pinned { "📌 " } else { "" };
+    if mask_sensitive && item.is_sensitive() {
+        let kind = item
+            .sensitive_label
+            .as_deref()
+            .unwrap_or_else(|| t("tray.recent_sensitive"));
+        return format!("{prefix}🔒 {kind}");
+    }
+    let body = match item.kind {
+        ClipKind::Image => match (item.image_width, item.image_height) {
+            (Some(w), Some(h)) => format!("🖼 {w}×{h}"),
+            _ => format!("🖼 {}", t("model.kind.image")),
+        },
+        ClipKind::Files => {
+            if let Some(first) = item.files.first() {
+                if item.files.len() > 1 {
+                    format!(
+                        "📁 {} (+{})",
+                        truncate_chars(&first.name, 28),
+                        item.files.len() - 1
+                    )
+                } else {
+                    format!("📁 {}", truncate_chars(&first.name, 34))
+                }
+            } else {
+                format!("📁 {}", t("model.kind.files"))
+            }
+        }
+        ClipKind::Text => truncate_chars(
+            &item.summary_line(TRAY_RECENT_LABEL_MAX_CHARS + 8),
+            TRAY_RECENT_LABEL_MAX_CHARS,
+        ),
+    };
+    format!("{prefix}{body}")
+}
 
 pub enum TrayAction {
     TogglePopup(Option<TrayPosition>),
+    PasteRecentItem(i64),
     TogglePause,
     IgnoreNextEvent,
     OpenSettings,
@@ -16,6 +66,11 @@ pub enum TrayAction {
 pub struct EarthTray {
     tray_icon: TrayIcon,
     show_item: MenuItem,
+    recent_submenu: Submenu,
+    recent_menu_items: Vec<(MenuId, i64, MenuItem)>,
+    recent_empty_item: Option<MenuItem>,
+    last_recent_enabled: bool,
+    last_recent_entries: Vec<TrayRecentEntry>,
     pause_item: CheckMenuItem,
     ignore_next_item: CheckMenuItem,
     settings_item: MenuItem,
@@ -47,6 +102,11 @@ impl EarthTray {
     ) -> Result<Self, String> {
         let menu = Menu::new();
         let show_item = MenuItem::new(t("tray.open"), true, None);
+        let recent_submenu = Submenu::new(t("tray.recent_items"), true);
+        let recent_empty = MenuItem::new(t("tray.recent_empty"), false, None);
+        recent_submenu
+            .append(&recent_empty)
+            .map_err(|e| e.to_string())?;
         let pause_item = CheckMenuItem::new(t("tray.pause"), true, paused, None);
         let ignore_next_item = CheckMenuItem::new(t("tray.ignore_next"), true, ignore_next, None);
         let settings_item = MenuItem::new(t("tray.settings"), true, None);
@@ -61,6 +121,7 @@ impl EarthTray {
         let id_quit = quit_item.id().clone();
 
         menu.append(&show_item).map_err(|e| e.to_string())?;
+        menu.append(&recent_submenu).map_err(|e| e.to_string())?;
         menu.append(&PredefinedMenuItem::separator())
             .map_err(|e| e.to_string())?;
         menu.append(&pause_item).map_err(|e| e.to_string())?;
@@ -116,6 +177,11 @@ impl EarthTray {
         Ok(Self {
             tray_icon,
             show_item,
+            recent_submenu,
+            recent_menu_items: Vec::new(),
+            recent_empty_item: Some(recent_empty),
+            last_recent_enabled: true,
+            last_recent_entries: Vec::new(),
             pause_item,
             ignore_next_item,
             settings_item,
@@ -139,6 +205,11 @@ impl EarthTray {
 
     pub fn refresh_language(&mut self) {
         self.show_item.set_text(t("tray.open"));
+        self.recent_submenu.set_text(t("tray.recent_items"));
+        if let Some(empty) = &self.recent_empty_item {
+            empty.set_text(t("tray.recent_empty"));
+        }
+        self.last_recent_entries.clear();
         self.pause_item.set_text(t("tray.pause"));
         self.ignore_next_item.set_text(t("tray.ignore_next"));
         self.settings_item.set_text(t("tray.settings"));
@@ -152,6 +223,44 @@ impl EarthTray {
         {
             let _ = self.tray_icon.set_tooltip(Some(t("tray.tooltip")));
         }
+    }
+
+    pub fn sync_recent_items(&mut self, enabled: bool, entries: &[TrayRecentEntry]) {
+        let clamped: &[TrayRecentEntry] = if enabled {
+            &entries[..entries.len().min(MAX_TRAY_RECENT_ITEMS)]
+        } else {
+            &[]
+        };
+        if enabled == self.last_recent_enabled && clamped == self.last_recent_entries.as_slice() {
+            return;
+        }
+        self.recent_submenu.set_enabled(enabled);
+        for (_, _, item) in self.recent_menu_items.drain(..) {
+            let _ = self.recent_submenu.remove(&item);
+        }
+        if let Some(empty) = self.recent_empty_item.take() {
+            let _ = self.recent_submenu.remove(&empty);
+        }
+        if !enabled || clamped.is_empty() {
+            let label = if enabled {
+                t("tray.recent_empty")
+            } else {
+                t("tray.recent_disabled")
+            };
+            let placeholder = MenuItem::new(label, false, None);
+            let _ = self.recent_submenu.append(&placeholder);
+            self.recent_empty_item = Some(placeholder);
+        } else {
+            for entry in clamped {
+                let item = MenuItem::new(&entry.label, true, None);
+                let id = item.id().clone();
+                if self.recent_submenu.append(&item).is_ok() {
+                    self.recent_menu_items.push((id, entry.id, item));
+                }
+            }
+        }
+        self.last_recent_enabled = enabled;
+        self.last_recent_entries = clamped.to_vec();
     }
 
     pub fn last_tray_pos(&self) -> Option<TrayPosition> {
@@ -273,6 +382,12 @@ impl EarthTray {
                 actions.push(TrayAction::ClearHistory);
             } else if ev.id == self.id_quit {
                 actions.push(TrayAction::Quit);
+            } else if let Some((_, item_id, _)) = self
+                .recent_menu_items
+                .iter()
+                .find(|(id, _, _)| *id == ev.id)
+            {
+                actions.push(TrayAction::PasteRecentItem(*item_id));
             }
         }
         actions
@@ -550,5 +665,72 @@ mod tests {
             .iter()
             .any(|px| px[3] > 200 && (px[0] != px[1] || px[1] != px[2]));
         assert!(has_color);
+    }
+
+    #[test]
+    fn tray_recent_label_masks_sensitive_and_formats_kinds() {
+        use crate::model::{ClipItem, ClipKind, FileEntry};
+
+        let make = |kind: ClipKind| ClipItem {
+            id: 1,
+            content_hash: "h".into(),
+            kind,
+            text_content: None,
+            html_content: None,
+            rtf_content: None,
+            image_path: None,
+            thumb_path: None,
+            image_width: None,
+            image_height: None,
+            files: Vec::new(),
+            byte_size: 0,
+            source_app: None,
+            source_bundle_id: None,
+            pinned: false,
+            collection_id: None,
+            first_copied_at: 0,
+            last_copied_at: 0,
+            copy_count: 1,
+            sensitive_label: None,
+            detected_color: None,
+            is_url: false,
+            note: None,
+            text_truncated: false,
+            has_rich_text: false,
+        };
+
+        let mut sensitive = make(ClipKind::Text);
+        sensitive.text_content = Some("sk-secret-token-123456".into());
+        sensitive.sensitive_label = Some("API Token".into());
+        let masked = super::format_tray_recent_label(&sensitive, true);
+        assert!(masked.contains("🔒"));
+        assert!(!masked.contains("sk-secret"));
+        let unmasked = super::format_tray_recent_label(&sensitive, false);
+        assert!(unmasked.contains("sk-secret"));
+
+        let mut img = make(ClipKind::Image);
+        img.pinned = true;
+        img.image_width = Some(1920);
+        img.image_height = Some(1080);
+        let img_label = super::format_tray_recent_label(&img, true);
+        assert!(img_label.starts_with("📌 "));
+        assert!(img_label.contains("1920×1080"));
+
+        let mut files = make(ClipKind::Files);
+        files.files = vec![
+            FileEntry {
+                path: "/tmp/a.txt".into(),
+                name: "a.txt".into(),
+                size_bytes: 10,
+                is_dir: false,
+            },
+            FileEntry {
+                path: "/tmp/b.txt".into(),
+                name: "b.txt".into(),
+                size_bytes: 20,
+                is_dir: false,
+            },
+        ];
+        assert!(super::format_tray_recent_label(&files, true).contains("a.txt (+1)"));
     }
 }
