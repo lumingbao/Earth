@@ -43,7 +43,7 @@ pub(super) fn render_items_list(
         egui::Frame::NONE
             .fill(palette.surface_bg)
             .stroke(Stroke::new(1.0, palette.border_subtle))
-            .corner_radius(CornerRadius::same(16))
+            .corner_radius(palette.panel_radius())
             .shadow(card_shadow(palette))
             .inner_margin(egui::Margin::same(20))
             .show(ui, |ui| {
@@ -213,14 +213,14 @@ pub(super) fn render_items_list(
                 let stroke_alpha = (activity * 195.0).round() as u8;
                 painter.rect_filled(
                     capsule_rect,
-                    CornerRadius::same(12),
+                    palette.card_radius(),
                     Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), fill_alpha),
                 );
                 painter.rect_stroke(
                     capsule_rect,
-                    CornerRadius::same(12),
+                    palette.card_radius(),
                     Stroke::new(
-                        1.2,
+                        palette.selection_stroke_width(),
                         Color32::from_rgba_unmultiplied(
                             accent.r(),
                             accent.g(),

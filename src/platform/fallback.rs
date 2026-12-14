@@ -103,6 +103,10 @@ pub fn preferred_system_fonts() -> PreferredSystemFonts {
     }
 }
 
+pub fn available_system_fonts() -> crate::platform::AvailableSystemFonts {
+    crate::platform::AvailableSystemFonts::default()
+}
+
 pub fn autostart_entry_needs_refresh(expected_app_path: &str, autostart_arg: &str) -> bool {
     let Some(base_dirs) = directories::BaseDirs::new() else {
         return false;

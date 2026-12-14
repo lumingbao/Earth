@@ -17,7 +17,7 @@ pub(super) fn render_preview_pane(
     egui::Frame::NONE
         .fill(palette.surface_bg)
         .stroke(Stroke::new(1.0, palette.border_subtle))
-        .corner_radius(CornerRadius::same(16))
+        .corner_radius(palette.panel_radius())
         .shadow(card_shadow(palette))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {

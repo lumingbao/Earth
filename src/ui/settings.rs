@@ -9,7 +9,7 @@ use crate::model::{
 };
 use crate::platform::{self, NativeShortcutEvent};
 use crate::ui::theme::{
-    EarthPalette, StatusToast, accent_contrast_against_surface, card_shadow, compact_button,
+    EarthPalette, StatusToast, accent_contrast_summary, card_shadow, compact_button,
     desktop_scroll_source, dismiss_button, padded_button, parse_hex_color32,
 };
 use crate::updater::{ReleaseInfo, UpdateDownloadState};
@@ -54,6 +54,8 @@ pub enum SettingsAction {
     ImportJson,
     OpenDataDir,
     MigrateDataDir,
+    ExportThemeJson,
+    ImportThemeJson,
     CreateCollection {
         name: String,
         color_hex: String,
@@ -88,6 +90,7 @@ pub struct SettingsState {
     pub backup_busy: bool,
     pub data_dir: PathBuf,
     pub data_dir_mode: crate::storage::DataDirMode,
+    pub available_fonts: crate::platform::AvailableSystemFonts,
 }
 
 impl Default for SettingsState {
@@ -113,6 +116,7 @@ impl Default for SettingsState {
             backup_busy: false,
             data_dir: PathBuf::new(),
             data_dir_mode: crate::storage::DataDirMode::Standard,
+            available_fonts: crate::platform::AvailableSystemFonts::default(),
         }
     }
 }
@@ -422,7 +426,7 @@ pub fn render_settings_view(
                 );
             }
             SettingsTab::Appearance => {
-                render_appearance_tab(ui, settings, palette, &mut actions);
+                render_appearance_tab(ui, settings, state, palette, &mut actions);
             }
             SettingsTab::Ignore => {
                 render_ignore_tab(ui, settings, state, palette, &mut actions);
@@ -1120,6 +1124,7 @@ fn render_storage_tab(
 fn render_appearance_tab(
     ui: &mut Ui,
     settings: &mut AppSettings,
+    state: &SettingsState,
     palette: &EarthPalette,
     actions: &mut Vec<SettingsAction>,
 ) {
@@ -1198,17 +1203,29 @@ fn render_appearance_tab(
 
         let custom_hex = settings.appearance.accent_color.trim();
         if !custom_hex.is_empty() {
-            match accent_contrast_against_surface(custom_hex, palette.surface_bg) {
-                Some(ratio) if ratio < 4.5 => {
-                    let ratio_s = format!("{ratio:.1}:1");
-                    ui.label(
-                        RichText::new(tf(
-                            "settings.appearance.accent_contrast_warn",
-                            &[("ratio", &ratio_s)],
-                        ))
-                        .size(11.0)
-                        .color(palette.warning_text),
-                    );
+            match accent_contrast_summary(custom_hex, settings.appearance.high_contrast) {
+                Some((light_ratio, dark_ratio)) => {
+                    let light_s = format!("{light_ratio:.1}:1");
+                    let dark_s = format!("{dark_ratio:.1}:1");
+                    let passes_both = light_ratio >= 4.5 && dark_ratio >= 4.5;
+                    let (msg, color) = if passes_both {
+                        (
+                            tf(
+                                "settings.appearance.accent_contrast_ok",
+                                &[("light", &light_s), ("dark", &dark_s)],
+                            ),
+                            palette.success_text,
+                        )
+                    } else {
+                        (
+                            tf(
+                                "settings.appearance.accent_contrast_warn",
+                                &[("light", &light_s), ("dark", &dark_s)],
+                            ),
+                            palette.warning_text,
+                        )
+                    };
+                    ui.label(RichText::new(msg).size(11.0).color(color));
                 }
                 None => {
                     ui.label(
@@ -1217,7 +1234,6 @@ fn render_appearance_tab(
                             .color(palette.danger_text),
                     );
                 }
-                Some(_) => {}
             }
         }
 
@@ -1234,6 +1250,101 @@ fn render_appearance_tab(
                     ] {
                         if ui
                             .selectable_value(&mut settings.appearance.density, d, d.label())
+                            .changed()
+                        {
+                            actions.push(SettingsAction::SettingsChanged);
+                        }
+                    }
+                });
+            ui.add_space(10.0);
+            ui.label(t("settings.appearance.corner_radius"));
+            if ui
+                .add(
+                    egui::DragValue::new(&mut settings.appearance.corner_radius)
+                        .range(0..=20)
+                        .speed(1)
+                        .suffix(" px"),
+                )
+                .changed()
+            {
+                actions.push(SettingsAction::SettingsChanged);
+            }
+        });
+
+        control_row(ui, |ui| {
+            ui.label(t("settings.appearance.ui_font"));
+            let ui_font_label = if settings.appearance.ui_font.is_empty() {
+                t("settings.appearance.font_follow_system").to_string()
+            } else {
+                state
+                    .available_fonts
+                    .ui
+                    .iter()
+                    .find(|f| f.id == settings.appearance.ui_font)
+                    .map(|f| f.label.clone())
+                    .unwrap_or_else(|| settings.appearance.ui_font.clone())
+            };
+            egui::ComboBox::from_id_salt("ui_font_combo")
+                .selected_text(ui_font_label)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_value(
+                            &mut settings.appearance.ui_font,
+                            String::new(),
+                            t("settings.appearance.font_follow_system"),
+                        )
+                        .changed()
+                    {
+                        actions.push(SettingsAction::SettingsChanged);
+                    }
+                    for font in &state.available_fonts.ui {
+                        if ui
+                            .selectable_value(
+                                &mut settings.appearance.ui_font,
+                                font.id.clone(),
+                                &font.label,
+                            )
+                            .changed()
+                        {
+                            actions.push(SettingsAction::SettingsChanged);
+                        }
+                    }
+                });
+        });
+
+        control_row(ui, |ui| {
+            ui.label(t("settings.appearance.mono_font"));
+            let mono_font_label = if settings.appearance.mono_font.is_empty() {
+                t("settings.appearance.font_follow_system").to_string()
+            } else {
+                state
+                    .available_fonts
+                    .monospace
+                    .iter()
+                    .find(|f| f.id == settings.appearance.mono_font)
+                    .map(|f| f.label.clone())
+                    .unwrap_or_else(|| settings.appearance.mono_font.clone())
+            };
+            egui::ComboBox::from_id_salt("mono_font_combo")
+                .selected_text(mono_font_label)
+                .show_ui(ui, |ui| {
+                    if ui
+                        .selectable_value(
+                            &mut settings.appearance.mono_font,
+                            String::new(),
+                            t("settings.appearance.font_follow_system"),
+                        )
+                        .changed()
+                    {
+                        actions.push(SettingsAction::SettingsChanged);
+                    }
+                    for font in &state.available_fonts.monospace {
+                        if ui
+                            .selectable_value(
+                                &mut settings.appearance.mono_font,
+                                font.id.clone(),
+                                &font.label,
+                            )
                             .changed()
                         {
                             actions.push(SettingsAction::SettingsChanged);
@@ -1277,6 +1388,16 @@ fn render_appearance_tab(
         {
             actions.push(SettingsAction::SettingsChanged);
         }
+
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            if compact_button(ui, t("settings.appearance.export_theme")).clicked() {
+                actions.push(SettingsAction::ExportThemeJson);
+            }
+            if compact_button(ui, t("settings.appearance.import_theme")).clicked() {
+                actions.push(SettingsAction::ImportThemeJson);
+            }
+        });
 
         control_row(ui, |ui| {
             ui.label(t("settings.appearance.popup_pos"));
@@ -1770,7 +1891,7 @@ fn section_card(ui: &mut Ui, palette: &EarthPalette, add_contents: impl FnOnce(&
     egui::Frame::NONE
         .fill(palette.surface_bg)
         .stroke(Stroke::new(1.0, palette.border_subtle))
-        .corner_radius(CornerRadius::same(16))
+        .corner_radius(palette.panel_radius())
         .shadow(card_shadow(palette))
         .inner_margin(egui::Margin::same(12))
         .show(ui, |ui| {

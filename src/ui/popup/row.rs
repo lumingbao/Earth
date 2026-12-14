@@ -36,7 +36,7 @@ pub(super) fn render_item_row(
     let frame = egui::Frame::NONE
         .fill(row_fill)
         .stroke(Stroke::NONE)
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(palette.card_radius())
         .inner_margin(egui::Margin::symmetric(8, 4));
 
     let inner = frame.show(ui, |ui| {
@@ -320,7 +320,7 @@ pub(super) fn render_item_row(
         let accent = palette.accent;
         let alpha = (75.0 + 180.0 * blend).round() as u8;
         Stroke::new(
-            1.2,
+            palette.selection_stroke_width(),
             Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha),
         )
     } else if pointer_in_row && state.selected_id != Some(item.id) {
@@ -330,7 +330,7 @@ pub(super) fn render_item_row(
     };
     ui.painter().rect_stroke(
         resp.rect,
-        CornerRadius::same(12),
+        palette.card_radius(),
         border_stroke,
         egui::StrokeKind::Inside,
     );

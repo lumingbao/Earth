@@ -578,6 +578,113 @@ pub fn preferred_system_fonts() -> PreferredSystemFonts {
     PreferredSystemFonts { ui, monospace }
 }
 
+pub fn available_system_fonts() -> crate::platform::AvailableSystemFonts {
+    use crate::platform::{AvailableSystemFonts, SystemFontOption};
+
+    let probe = |specs: &[(&str, &str, &str, Option<&str>)]| -> Vec<SystemFontOption> {
+        let mut out = Vec::new();
+        for &(id, label, ps, fallback_path) in specs {
+            let resolved = (!ps.starts_with('.'))
+                .then(|| resolve_font_path_by_postscript_name(ps))
+                .flatten()
+                .filter(|p| crate::ui::theme::font_file_supports_face(p, ps))
+                .or_else(|| {
+                    fallback_path
+                        .map(PathBuf::from)
+                        .filter(|p| p.is_file() && crate::ui::theme::font_file_supports_face(p, ps))
+                });
+            if let Some(path) = resolved {
+                out.push(SystemFontOption {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                    path,
+                    postscript_name: ps.to_string(),
+                });
+            }
+        }
+        out
+    };
+
+    let ui = probe(&[
+        (
+            "SFNS",
+            "San Francisco (SF Pro)",
+            ".SFNS-Regular",
+            Some("/System/Library/Fonts/SFNS.ttf"),
+        ),
+        ("PingFangSC", "PingFang SC", "PingFangSC-Regular", None),
+        (
+            "HiraginoSansGB",
+            "Hiragino Sans GB",
+            "HiraginoSansGB-W3",
+            Some("/System/Library/Fonts/Hiragino Sans GB.ttc"),
+        ),
+        (
+            "HelveticaNeue",
+            "Helvetica Neue",
+            "HelveticaNeue",
+            Some("/System/Library/Fonts/HelveticaNeue.ttc"),
+        ),
+        (
+            "AvenirNext",
+            "Avenir Next",
+            "AvenirNext-Regular",
+            Some("/System/Library/Fonts/Avenir Next.ttc"),
+        ),
+        (
+            "STHeiti",
+            "STHeiti",
+            "STHeitiSC-Medium",
+            Some("/System/Library/Fonts/STHeiti Medium.ttc"),
+        ),
+        ("Inter", "Inter", "Inter-Regular", None),
+        ("NotoSansSC", "Noto Sans SC", "NotoSansSC-Regular", None),
+    ]);
+
+    let monospace = probe(&[
+        (
+            "Menlo",
+            "Menlo",
+            "Menlo-Regular",
+            Some("/System/Library/Fonts/Menlo.ttc"),
+        ),
+        (
+            "SFMono",
+            "SF Mono",
+            "SFMono-Regular",
+            Some("/System/Library/Fonts/SFNSMono.ttf"),
+        ),
+        (
+            "Monaco",
+            "Monaco",
+            "Monaco",
+            Some("/System/Library/Fonts/Monaco.ttf"),
+        ),
+        (
+            "CourierNew",
+            "Courier New",
+            "CourierNewPSMT",
+            Some("/System/Library/Fonts/Supplemental/Courier New.ttf"),
+        ),
+        (
+            "JetBrainsMono",
+            "JetBrains Mono",
+            "JetBrainsMono-Regular",
+            None,
+        ),
+        ("FiraCode", "Fira Code", "FiraCode-Regular", None),
+        ("Hack", "Hack", "Hack-Regular", None),
+        (
+            "CascadiaMono",
+            "Cascadia Mono",
+            "CascadiaMono-Regular",
+            None,
+        ),
+    ]);
+
+    AvailableSystemFonts { ui, monospace }
+}
+
 pub fn autostart_entry_needs_refresh(expected_app_path: &str, autostart_arg: &str) -> bool {
     let Some(base_dirs) = directories::BaseDirs::new() else {
         return false;

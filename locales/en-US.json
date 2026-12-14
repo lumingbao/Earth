@@ -402,13 +402,20 @@
   "settings.storage.data_dir_hint": "Supports --data-dir <path>, EARTH_DATA_DIR env var, or portable mode via earth.portable / data folder beside the executable.",
   "settings.appearance.presets": "Presets:",
   "settings.appearance.accent_color": "Accent color:",
-  "settings.appearance.accent_contrast_warn": "Selected color contrast is {ratio} (below WCAG AA 4.5:1); label colors are automatically adjusted for readability",
+  "settings.appearance.accent_contrast_ok": "✓ Contrast passes WCAG AA (Light {light} · Dark {dark})",
+  "settings.appearance.accent_contrast_warn": "Contrast: Light {light} · Dark {dark} (below 4.5:1 in at least one mode; labels auto-adjusted)",
   "settings.appearance.accent_invalid": "Enter a valid hex color such as #007AFF (leave empty for system blue)",
   "settings.appearance.density": "UI density:",
+  "settings.appearance.corner_radius": "Corner radius:",
+  "settings.appearance.ui_font": "UI font:",
+  "settings.appearance.mono_font": "Monospace font:",
+  "settings.appearance.font_follow_system": "Follow System",
   "settings.appearance.font_sizes": "Font sizes:",
   "settings.appearance.list_font_prefix": "List ",
   "settings.appearance.preview_font_prefix": "Preview ",
   "settings.appearance.high_contrast": "High contrast mode (stronger borders and labels)",
+  "settings.appearance.export_theme": "Export Theme JSON…",
+  "settings.appearance.import_theme": "Import Theme JSON…",
   "settings.appearance.tray_recent_count": "Tray recent items:",
   "settings.appearance.tray_recent_hint": "(0 disables submenu)",
 
@@ -434,5 +441,9 @@
   "app.batch_unpinned": "✓ Unpinned {count} items",
   "app.batch_collection_updated": "✓ Updated collection for {count} items",
   "app.batch_copied": "✓ Copied {count} joined text items to clipboard",
-  "app.batch_copy_empty": "No plain text items available to copy in selection (reveal sensitive items first)"
+  "app.batch_copy_empty": "No plain text items available to copy in selection (reveal sensitive items first)",
+  "app.theme_export_ok": "✓ Exported theme to {path}",
+  "app.theme_export_failed": "Theme export failed: {error}",
+  "app.theme_import_ok": "✓ Imported and applied theme configuration",
+  "app.theme_import_failed": "Theme import failed: {error}"
 }

@@ -370,12 +370,21 @@ impl AppearancePreset {
     }
 }
 
+pub const THEME_BUNDLE_SCHEMA: &str = "earth-theme-v1";
+pub const MAX_THEME_JSON_BYTES: usize = 64 * 1024;
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppearanceSettings {
     /// Custom accent hex color (`#RRGGBB`); empty uses system blue.
     pub accent_color: String,
+    /// Optional UI font option ID (empty = follow system).
+    pub ui_font: String,
+    /// Optional monospace font option ID (empty = follow system).
+    pub mono_font: String,
     pub density: UiDensity,
+    /// Card and row corner radius in logical pixels (`0..=20`, default `12`).
+    pub corner_radius: u8,
     pub list_font_size: f32,
     pub preview_font_size: f32,
     pub high_contrast: bool,
@@ -385,7 +394,10 @@ impl Default for AppearanceSettings {
     fn default() -> Self {
         Self {
             accent_color: String::new(),
+            ui_font: String::new(),
+            mono_font: String::new(),
             density: UiDensity::Standard,
+            corner_radius: 12,
             list_font_size: 13.0,
             preview_font_size: 12.5,
             high_contrast: false,
@@ -395,17 +407,57 @@ impl Default for AppearanceSettings {
 
 impl AppearanceSettings {
     pub fn clamped_list_font_size(&self) -> f32 {
-        self.list_font_size.clamp(11.0, 18.0)
+        if self.list_font_size.is_finite() {
+            self.list_font_size.clamp(11.0, 18.0)
+        } else {
+            13.0
+        }
     }
 
     pub fn clamped_preview_font_size(&self) -> f32 {
-        self.preview_font_size.clamp(11.0, 20.0)
+        if self.preview_font_size.is_finite() {
+            self.preview_font_size.clamp(11.0, 20.0)
+        } else {
+            12.5
+        }
+    }
+
+    pub fn clamped_corner_radius(&self) -> u8 {
+        self.corner_radius.min(20)
     }
 
     pub fn effective_row_height(&self) -> f32 {
         let base = self.density.base_row_height();
         let min_for_font = (self.clamped_list_font_size() + 18.0).round();
         base.max(min_for_font)
+    }
+
+    pub fn sanitized(&self) -> Self {
+        let sanitize_font = |raw: &str| -> String {
+            let trimmed = raw.trim();
+            if trimmed.len() > 128 || trimmed.chars().any(char::is_control) {
+                String::new()
+            } else {
+                trimmed.to_string()
+            }
+        };
+        let accent = self.accent_color.trim();
+        let accent_color =
+            if accent.is_empty() || crate::transforms::detect_hex_color(accent).is_some() {
+                accent.to_string()
+            } else {
+                String::new()
+            };
+        Self {
+            accent_color,
+            ui_font: sanitize_font(&self.ui_font),
+            mono_font: sanitize_font(&self.mono_font),
+            density: self.density,
+            corner_radius: self.clamped_corner_radius(),
+            list_font_size: self.clamped_list_font_size(),
+            preview_font_size: self.clamped_preview_font_size(),
+            high_contrast: self.high_contrast,
+        }
     }
 
     pub fn apply_preset(&mut self, preset: AppearancePreset) {
@@ -415,6 +467,7 @@ impl AppearanceSettings {
             }
             AppearancePreset::Compact => {
                 self.density = UiDensity::Compact;
+                self.corner_radius = 8;
                 self.list_font_size = 11.5;
                 self.preview_font_size = 11.5;
                 self.high_contrast = false;
@@ -422,17 +475,65 @@ impl AppearanceSettings {
             AppearancePreset::HighContrast => {
                 self.accent_color = "#0050B3".to_string();
                 self.density = UiDensity::Standard;
+                self.corner_radius = 8;
                 self.list_font_size = 13.5;
                 self.preview_font_size = 13.0;
                 self.high_contrast = true;
             }
             AppearancePreset::LargeText => {
                 self.density = UiDensity::Comfortable;
+                self.corner_radius = 14;
                 self.list_font_size = 15.5;
                 self.preview_font_size = 15.0;
                 self.high_contrast = false;
             }
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ThemeBundle {
+    pub schema: String,
+    pub theme_mode: ThemeMode,
+    pub appearance: AppearanceSettings,
+}
+
+impl ThemeBundle {
+    pub fn from_settings(settings: &AppSettings) -> Self {
+        Self {
+            schema: THEME_BUNDLE_SCHEMA.to_string(),
+            theme_mode: settings.theme_mode,
+            appearance: settings.appearance.sanitized(),
+        }
+    }
+
+    pub fn to_pretty_json(&self) -> Result<String, String> {
+        serde_json::to_string_pretty(self).map_err(|e| format!("序列化主题配置失败: {e}"))
+    }
+
+    pub fn from_json_str(raw: &str) -> Result<Self, String> {
+        if raw.len() > MAX_THEME_JSON_BYTES {
+            return Err("主题文件过大（上限 64 KiB）".into());
+        }
+        let parsed: Self =
+            serde_json::from_str(raw).map_err(|e| format!("主题 JSON 格式无效: {e}"))?;
+        if parsed.schema != THEME_BUNDLE_SCHEMA {
+            return Err(format!("不支持的主题格式版本: {}", parsed.schema));
+        }
+        let accent = parsed.appearance.accent_color.trim();
+        if !accent.is_empty() && crate::transforms::detect_hex_color(accent).is_none() {
+            return Err("主题中的强调色不是有效的十六进制颜色".into());
+        }
+        Ok(Self {
+            schema: THEME_BUNDLE_SCHEMA.to_string(),
+            theme_mode: parsed.theme_mode,
+            appearance: parsed.appearance.sanitized(),
+        })
+    }
+
+    pub fn apply_to(&self, settings: &mut AppSettings) {
+        settings.theme_mode = self.theme_mode;
+        settings.appearance = self.appearance.sanitized();
     }
 }
 
@@ -643,5 +744,58 @@ mod settings_tests {
                 "obsolete field retained: {field}"
             );
         }
+    }
+
+    #[test]
+    fn theme_bundle_roundtrips_clamps_bounds_and_rejects_invalid_inputs() {
+        let settings = AppSettings {
+            theme_mode: ThemeMode::Dark,
+            appearance: AppearanceSettings {
+                accent_color: "#AF52DE".into(),
+                ui_font: "PingFangSC".into(),
+                mono_font: "Menlo".into(),
+                density: UiDensity::Compact,
+                corner_radius: 0,
+                list_font_size: 14.0,
+                preview_font_size: 15.0,
+                high_contrast: true,
+            },
+            ..AppSettings::default()
+        };
+        let json = ThemeBundle::from_settings(&settings)
+            .to_pretty_json()
+            .unwrap();
+        let parsed = ThemeBundle::from_json_str(&json).unwrap();
+        assert_eq!(parsed.theme_mode, ThemeMode::Dark);
+        assert_eq!(parsed.appearance.corner_radius, 0);
+        assert_eq!(parsed.appearance.ui_font, "PingFangSC");
+        assert_eq!(parsed.appearance.mono_font, "Menlo");
+
+        let mut target = AppSettings::default();
+        parsed.apply_to(&mut target);
+        assert_eq!(target.appearance, settings.appearance);
+
+        // Out-of-range numeric values are clamped safely
+        let extreme = r#"{"schema":"earth-theme-v1","theme_mode":"Light","appearance":{"corner_radius":99,"list_font_size":40.0,"preview_font_size":4.0}}"#;
+        let clamped = ThemeBundle::from_json_str(extreme).unwrap();
+        assert_eq!(clamped.appearance.corner_radius, 20);
+        assert_eq!(clamped.appearance.list_font_size, 18.0);
+        assert_eq!(clamped.appearance.preview_font_size, 11.0);
+
+        // Rejects wrong schema, bad hex, and oversized payloads
+        assert!(
+            ThemeBundle::from_json_str(
+                r#"{"schema":"earth-theme-v99","theme_mode":"Light","appearance":{}}"#
+            )
+            .is_err()
+        );
+        assert!(
+            ThemeBundle::from_json_str(
+                r#"{"schema":"earth-theme-v1","theme_mode":"Light","appearance":{"accent_color":"not-a-color"}}"#
+            )
+            .is_err()
+        );
+        let huge = " ".repeat(MAX_THEME_JSON_BYTES + 1);
+        assert!(ThemeBundle::from_json_str(&huge).is_err());
     }
 }

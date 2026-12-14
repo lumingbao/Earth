@@ -1,7 +1,9 @@
 use crate::model::{AppearanceSettings, MatchHighlight, ThemeMode};
 use crate::search::MatchMask;
 use egui::epaint::FontColorTransferFunction;
-use egui::epaint::text::{FontData, FontFamily, FontInsert, FontPriority, InsertFontFamily};
+use egui::epaint::text::{FontData, FontDefinitions, FontFamily};
+#[cfg(test)]
+use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 use egui::{Color32, CornerRadius, FontId, Stroke, Style, TextFormat, Ui, Visuals};
 use std::path::Path;
 use std::sync::Arc;
@@ -97,6 +99,8 @@ pub struct EarthPalette {
     pub keycap_bg: Color32,
     pub keycap_text: Color32,
     pub on_accent: Color32,
+    pub corner_radius: u8,
+    pub high_contrast: bool,
 }
 
 impl EarthPalette {
@@ -153,6 +157,8 @@ impl EarthPalette {
                 keycap_bg: Color32::from_rgb(54, 54, 58),   // #36363A neutral dark keycap
                 keycap_text: Color32::from_rgb(174, 174, 178), // #AEAEB2 Apple systemGray2
                 on_accent: Color32::from_rgb(255, 255, 255),
+                corner_radius: appearance.clamped_corner_radius(),
+                high_contrast: appearance.high_contrast,
             }
         } else {
             // macOS Light Mode (Apple HIG): neutral warm-cool paper grays + System Blue (#007AFF)
@@ -192,6 +198,8 @@ impl EarthPalette {
                 keycap_bg: Color32::from_rgb(235, 235, 238), // #EBEBEE neutral light keycap
                 keycap_text: Color32::from_rgb(110, 110, 115), // #6E6E73 Apple secondary gray
                 on_accent: Color32::from_rgb(255, 255, 255),
+                corner_radius: appearance.clamped_corner_radius(),
+                high_contrast: appearance.high_contrast,
             }
         };
 
@@ -263,6 +271,23 @@ impl EarthPalette {
         self.on_accent = on_accent;
     }
 
+    pub fn card_radius(&self) -> CornerRadius {
+        CornerRadius::same(self.corner_radius)
+    }
+
+    pub fn panel_radius(&self) -> CornerRadius {
+        let r = if self.corner_radius == 0 {
+            0
+        } else {
+            self.corner_radius.saturating_add(4).min(22)
+        };
+        CornerRadius::same(r)
+    }
+
+    pub fn selection_stroke_width(&self) -> f32 {
+        if self.high_contrast { 1.8 } else { 1.2 }
+    }
+
     pub fn apply_to_ctx(&self, ctx: &egui::Context) {
         let mut style = Style::default();
         let mut visuals = if self.is_dark {
@@ -283,9 +308,9 @@ impl EarthPalette {
                 self.border_subtle
             },
         );
-        visuals.window_corner_radius = CornerRadius::same(16);
+        visuals.window_corner_radius = self.panel_radius();
         visuals.selection.bg_fill = self.accent_soft;
-        visuals.selection.stroke = Stroke::new(1.0, self.accent);
+        visuals.selection.stroke = Stroke::new(self.selection_stroke_width(), self.accent);
         visuals.hyperlink_color = self.accent;
         visuals.text_cursor.stroke = Stroke::new(1.5, self.accent);
 
@@ -293,7 +318,7 @@ impl EarthPalette {
         visuals.widgets.noninteractive.bg_fill = self.surface_bg;
         visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, self.text_primary);
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.border_subtle);
-        visuals.widgets.noninteractive.corner_radius = CornerRadius::same(12);
+        visuals.widgets.noninteractive.corner_radius = self.card_radius();
 
         // GOSTOCK secondary pill/squircle controls sit cleanly on #FFFFFF / #F1F4F9
         visuals.widgets.inactive.bg_fill = self.surface_bg;
@@ -598,57 +623,107 @@ fn ensure_min_contrast(fg: Color32, bg: Color32, min_ratio: f32, is_dark_bg: boo
     mix_color(fg, target, high)
 }
 
-pub fn accent_contrast_against_surface(hex: &str, surface_bg: Color32) -> Option<f32> {
+pub fn accent_contrast_summary(hex: &str, high_contrast: bool) -> Option<(f32, f32)> {
     let color = parse_hex_color32(hex.trim())?;
-    Some(contrast_ratio(color, surface_bg))
+    let base = AppearanceSettings {
+        high_contrast,
+        ..AppearanceSettings::default()
+    };
+    let light_surface =
+        EarthPalette::resolve_with_appearance(ThemeMode::Light, false, &base).surface_bg;
+    let dark_surface =
+        EarthPalette::resolve_with_appearance(ThemeMode::Dark, true, &base).surface_bg;
+    Some((
+        contrast_ratio(color, light_surface),
+        contrast_ratio(color, dark_surface),
+    ))
 }
 
 /// Installs crisp native system UI & CJK fonts (`PingFang SC` + `Menlo` on macOS,
 /// `Segoe UI` + `Microsoft YaHei` + `Consolas` on Windows) ahead of egui's thin defaults
 /// while preserving symbol and emoji fallbacks (`SystemFontProvider`, `NotoEmoji`).
+#[cfg(test)]
 pub fn install_crisp_fonts(ctx: &egui::Context) {
+    apply_crisp_fonts(
+        ctx,
+        "",
+        "",
+        &crate::platform::AvailableSystemFonts::default(),
+    );
+}
+
+/// Rebuilds the font stack with optional user-selected UI and monospace font families
+/// prepended ahead of the OS crisp/CJK/symbol fallback chain.
+pub fn apply_crisp_fonts(
+    ctx: &egui::Context,
+    ui_font_id: &str,
+    mono_font_id: &str,
+    available: &crate::platform::AvailableSystemFonts,
+) {
+    let mut defs = FontDefinitions::default();
     let preferred = crate::platform::preferred_system_fonts();
 
-    // Insert UI/CJK fonts in reverse priority order with `FontPriority::Highest` so index 0
+    // Insert base system UI/CJK fonts in reverse priority order at index 0 so index 0
     // becomes the first candidate in Proportional and sits cleanly as CJK fallback in Monospace.
     for candidate in preferred.ui.iter().rev() {
         let Some(font_data) = load_mmap_font_data(&candidate.path, candidate.postscript_name)
         else {
             continue;
         };
-        let families = vec![
-            InsertFontFamily {
-                family: FontFamily::Proportional,
-                priority: FontPriority::Highest,
-            },
-            InsertFontFamily {
-                family: FontFamily::Monospace,
-                priority: FontPriority::Highest,
-            },
-        ];
-        ctx.add_font(FontInsert::new(
-            &format!("earth_ui_{}", candidate.postscript_name),
-            font_data,
-            families,
-        ));
+        let key = format!("earth_ui_{}", candidate.postscript_name);
+        defs.font_data.insert(key.clone(), Arc::new(font_data));
+        defs.families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, key.clone());
+        defs.families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, key);
     }
 
-    // Insert dedicated Monospace faces after UI fallback so code ASCII uses Menlo/Consolas first
+    // Insert base system Monospace faces after UI fallback so code ASCII uses Menlo/Consolas first
     // and embedded CJK still falls back to PingFang/YaHei.
     for candidate in preferred.monospace.iter().rev() {
         let Some(font_data) = load_mmap_font_data(&candidate.path, candidate.postscript_name)
         else {
             continue;
         };
-        ctx.add_font(FontInsert::new(
-            &format!("earth_mono_{}", candidate.postscript_name),
-            font_data,
-            vec![InsertFontFamily {
-                family: FontFamily::Monospace,
-                priority: FontPriority::Highest,
-            }],
-        ));
+        let key = format!("earth_mono_{}", candidate.postscript_name);
+        defs.font_data.insert(key.clone(), Arc::new(font_data));
+        defs.families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, key);
     }
+
+    // Prepend optional user-selected UI font ahead of system default (preserving CJK + symbol fallback).
+    if !ui_font_id.is_empty()
+        && let Some(opt) = available.ui.iter().find(|f| f.id == ui_font_id)
+        && let Some(font_data) = load_mmap_font_data(&opt.path, &opt.postscript_name)
+    {
+        let key = format!("earth_custom_ui_{}", opt.id);
+        defs.font_data.insert(key.clone(), Arc::new(font_data));
+        defs.families
+            .entry(FontFamily::Proportional)
+            .or_default()
+            .insert(0, key);
+    }
+
+    // Prepend optional user-selected Monospace font ahead of system monospace.
+    if !mono_font_id.is_empty()
+        && let Some(opt) = available.monospace.iter().find(|f| f.id == mono_font_id)
+        && let Some(font_data) = load_mmap_font_data(&opt.path, &opt.postscript_name)
+    {
+        let key = format!("earth_custom_mono_{}", opt.id);
+        defs.font_data.insert(key.clone(), Arc::new(font_data));
+        defs.families
+            .entry(FontFamily::Monospace)
+            .or_default()
+            .insert(0, key);
+    }
+
+    ctx.set_fonts(defs);
 }
 
 fn load_mmap_font_data(path: &Path, target_ps_name: &str) -> Option<FontData> {
@@ -1228,5 +1303,54 @@ mod tests {
         let hc_light = EarthPalette::resolve_with_appearance(ThemeMode::Light, false, &hc);
         assert!(contrast_ratio(hc_light.text_primary, hc_light.surface_bg) >= 15.0);
         assert!(contrast_ratio(hc_light.accent_text, hc_light.surface_bg) >= 4.5);
+        assert!(hc_light.selection_stroke_width() > 1.5);
+
+        let sharp = AppearanceSettings {
+            corner_radius: 0,
+            ..AppearanceSettings::default()
+        };
+        let sharp_palette = EarthPalette::resolve_with_appearance(ThemeMode::Light, false, &sharp);
+        assert_eq!(sharp_palette.card_radius(), CornerRadius::ZERO);
+        assert_eq!(sharp_palette.panel_radius(), CornerRadius::ZERO);
+
+        let (light_r, dark_r) = accent_contrast_summary("#007AFF", false).unwrap();
+        assert!(light_r >= 3.5 && dark_r >= 3.5);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn available_system_fonts_and_live_font_switching_work_on_macos() {
+        let available = crate::platform::available_system_fonts();
+        assert!(
+            !available.ui.is_empty(),
+            "macOS should discover at least one rasterizable UI font"
+        );
+        assert!(
+            !available.monospace.is_empty(),
+            "macOS should discover at least one rasterizable monospace font"
+        );
+        let ctx = egui::Context::default();
+        let ui_id = &available.ui[0].id;
+        let mono_id = &available.monospace[0].id;
+        apply_crisp_fonts(&ctx, ui_id, mono_id, &available);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let prop_galley = ui.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    "Earth 剪贴板 ⌘⇧V".into(),
+                    FontId::proportional(13.0),
+                    Color32::WHITE,
+                )
+            });
+            let mono_galley = ui.fonts_mut(|f| {
+                f.layout_no_wrap(
+                    "fn main() {}".into(),
+                    FontId::monospace(12.5),
+                    Color32::WHITE,
+                )
+            });
+            assert!(prop_galley.size().x > 20.0);
+            assert!(mono_galley.size().x > 20.0);
+        });
+        out.textures_delta.clear();
     }
 }

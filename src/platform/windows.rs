@@ -303,6 +303,88 @@ pub fn preferred_system_fonts() -> PreferredSystemFonts {
     PreferredSystemFonts { ui, monospace }
 }
 
+pub fn available_system_fonts() -> crate::platform::AvailableSystemFonts {
+    use crate::platform::{AvailableSystemFonts, SystemFontOption};
+
+    let windir = std::env::var_os("WINDIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let mut dirs = vec![windir.join("Fonts")];
+    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join(r"Microsoft\Windows\Fonts"));
+    }
+
+    let probe = |specs: &[(&str, &str, &str, &str)]| -> Vec<SystemFontOption> {
+        let mut out = Vec::new();
+        for &(id, label, file, ps) in specs {
+            if let Some(path) = dirs
+                .iter()
+                .map(|d| d.join(file))
+                .find(|p| p.is_file() && crate::ui::theme::font_file_supports_face(p, ps))
+            {
+                out.push(SystemFontOption {
+                    id: id.to_string(),
+                    label: label.to_string(),
+                    path,
+                    postscript_name: ps.to_string(),
+                });
+            }
+        }
+        out
+    };
+
+    let ui = probe(&[
+        ("SegoeUI", "Segoe UI", "segoeui.ttf", "SegoeUI"),
+        (
+            "MicrosoftYaHei",
+            "Microsoft YaHei",
+            "msyh.ttc",
+            "MicrosoftYaHei",
+        ),
+        ("DengXian", "DengXian", "Deng.ttf", "DengXian"),
+        ("SimSun", "SimSun", "simsun.ttc", "SimSun"),
+        ("Arial", "Arial", "arial.ttf", "ArialMT"),
+        ("Inter", "Inter", "Inter-Regular.ttf", "Inter-Regular"),
+        (
+            "NotoSansSC",
+            "Noto Sans SC",
+            "NotoSansSC-Regular.ttf",
+            "NotoSansSC-Regular",
+        ),
+    ]);
+
+    let monospace = probe(&[
+        ("Consolas", "Consolas", "consola.ttf", "Consolas"),
+        (
+            "CascadiaMono",
+            "Cascadia Mono",
+            "CascadiaMono.ttf",
+            "CascadiaMono-Regular",
+        ),
+        (
+            "CascadiaCode",
+            "Cascadia Code",
+            "CascadiaCode.ttf",
+            "CascadiaCode-Regular",
+        ),
+        ("CourierNew", "Courier New", "cour.ttf", "CourierNewPSMT"),
+        (
+            "JetBrainsMono",
+            "JetBrains Mono",
+            "JetBrainsMono-Regular.ttf",
+            "JetBrainsMono-Regular",
+        ),
+        (
+            "FiraCode",
+            "Fira Code",
+            "FiraCode-Regular.ttf",
+            "FiraCode-Regular",
+        ),
+    ]);
+
+    AvailableSystemFonts { ui, monospace }
+}
+
 pub fn autostart_entry_needs_refresh(expected_app_path: &str, autostart_arg: &str) -> bool {
     let expected_cmd = format!("{expected_app_path} {autostart_arg}");
     let subkey: Vec<u16> = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"

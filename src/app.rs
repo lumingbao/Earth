@@ -17,7 +17,7 @@ use crate::ui::popup::{PopupAction, PopupState, PopupViewData, WorkbenchSide, re
 use crate::ui::settings::{
     RecordingTarget, SettingsAction, SettingsState, SettingsViewData, render_settings_view,
 };
-use crate::ui::theme::{EarthPalette, install_crisp_fonts};
+use crate::ui::theme::{EarthPalette, apply_crisp_fonts};
 use crate::updater::{
     UpdateCheckOutcome, UpdateDownloadState, UpdaterEvent, apply_staged_update_and_restart,
     spawn_update_check, spawn_update_download,
@@ -140,7 +140,8 @@ pub struct EarthApp {
     prev_app: Option<ActiveAppInfo>,
     quitting: bool,
     dialog_open: bool,
-    last_applied_theme: Option<(ThemeMode, bool, u32, String, bool)>,
+    last_applied_theme: Option<(ThemeMode, bool, u32, String, bool, u8)>,
+    last_applied_fonts: (String, String),
     cached_palette: EarthPalette,
     cached_accessibility: bool,
     last_accessibility_check: Instant,
@@ -154,13 +155,23 @@ impl EarthApp {
         mut instance_lock: crate::instance::InstanceGuard,
     ) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        install_crisp_fonts(&cc.egui_ctx);
         platform::configure_macos_accessory_mode();
         platform::configure_main_window(cc);
         platform::install_shortcut_repaint_ctx(&cc.egui_ctx);
         platform::install_system_theme_observer(&cc.egui_ctx);
 
         let (mut settings, settings_warning) = storage.load_settings_with_warning();
+        let available_fonts = platform::available_system_fonts();
+        apply_crisp_fonts(
+            &cc.egui_ctx,
+            &settings.appearance.ui_font,
+            &settings.appearance.mono_font,
+            &available_fonts,
+        );
+        let last_applied_fonts = (
+            settings.appearance.ui_font.clone(),
+            settings.appearance.mono_font.clone(),
+        );
         crate::i18n::set_language(settings.language);
         if settings.hotkey_preview == "Ctrl+Space" {
             settings.hotkey_preview = AppSettings::default().hotkey_preview;
@@ -259,6 +270,7 @@ impl EarthApp {
             service_error,
             data_dir: storage.base_dir().to_path_buf(),
             data_dir_mode: storage.data_dir_mode(),
+            available_fonts,
             ..Default::default()
         };
         let start_hidden = start_hidden && startup_errors.is_empty();
@@ -344,6 +356,7 @@ impl EarthApp {
             quitting: false,
             dialog_open: false,
             last_applied_theme: None,
+            last_applied_fonts,
             cached_palette,
             cached_accessibility,
             last_accessibility_check: Instant::now(),
@@ -1413,6 +1426,7 @@ impl eframe::App for EarthApp {
             ppp_key,
             self.settings.appearance.accent_color.clone(),
             self.settings.appearance.high_contrast,
+            self.settings.appearance.clamped_corner_radius(),
         );
         if self.last_applied_theme.as_ref() != Some(&theme_key) {
             self.cached_palette = EarthPalette::resolve_with_appearance(
@@ -1422,6 +1436,20 @@ impl eframe::App for EarthApp {
             );
             self.cached_palette.apply_to_ctx(&ctx);
             self.last_applied_theme = Some(theme_key);
+        }
+        if self.last_applied_fonts.0 != self.settings.appearance.ui_font
+            || self.last_applied_fonts.1 != self.settings.appearance.mono_font
+        {
+            apply_crisp_fonts(
+                &ctx,
+                &self.settings.appearance.ui_font,
+                &self.settings.appearance.mono_font,
+                &self.settings_state.available_fonts,
+            );
+            self.last_applied_fonts = (
+                self.settings.appearance.ui_font.clone(),
+                self.settings.appearance.mono_font.clone(),
+            );
         }
         let palette = self.cached_palette;
 
@@ -1964,6 +1992,91 @@ impl eframe::App for EarthApp {
                                                                 tx.send(BackupEvent::Migrated(res));
                                                             repaint.request_repaint();
                                                         });
+                                                }
+                                            }
+                                        }
+                                        SettingsAction::ExportThemeJson => {
+                                            self.dialog_open = true;
+                                            let picked = rfd::FileDialog::new()
+                                                .set_file_name("earth-theme.json")
+                                                .add_filter("JSON", &["json"])
+                                                .save_file();
+                                            self.dialog_open = false;
+                                            if let Some(dest) = picked {
+                                                let bundle =
+                                                    crate::model::ThemeBundle::from_settings(
+                                                        &self.settings,
+                                                    );
+                                                match bundle.to_pretty_json().and_then(|json| {
+                                                    std::fs::write(&dest, json.as_bytes())
+                                                        .map_err(|e| e.to_string())
+                                                }) {
+                                                    Ok(()) => {
+                                                        let path = dest.display().to_string();
+                                                        self.settings_state.set_status_message(
+                                                            tf(
+                                                                "app.theme_export_ok",
+                                                                &[("path", &path)],
+                                                            ),
+                                                            false,
+                                                        );
+                                                    }
+                                                    Err(e) => {
+                                                        self.settings_state.set_status_message(
+                                                            tf(
+                                                                "app.theme_export_failed",
+                                                                &[("error", &e)],
+                                                            ),
+                                                            true,
+                                                        );
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        SettingsAction::ImportThemeJson => {
+                                            self.dialog_open = true;
+                                            let picked = rfd::FileDialog::new()
+                                                .add_filter("JSON", &["json"])
+                                                .pick_file();
+                                            self.dialog_open = false;
+                                            if let Some(src) = picked {
+                                                let res = std::fs::metadata(&src)
+                                                    .map_err(|e| e.to_string())
+                                                    .and_then(|m| {
+                                                        if m.len()
+                                                            > crate::model::MAX_THEME_JSON_BYTES
+                                                                as u64
+                                                        {
+                                                            Err("主题文件过大（上限 64 KiB）"
+                                                                .into())
+                                                        } else {
+                                                            std::fs::read_to_string(&src)
+                                                                .map_err(|e| e.to_string())
+                                                        }
+                                                    })
+                                                    .and_then(|raw| {
+                                                        crate::model::ThemeBundle::from_json_str(
+                                                            &raw,
+                                                        )
+                                                    });
+                                                match res {
+                                                    Ok(bundle) => {
+                                                        bundle.apply_to(&mut self.settings);
+                                                        self.persist_settings();
+                                                        self.settings_state.set_status_message(
+                                                            t("app.theme_import_ok"),
+                                                            false,
+                                                        );
+                                                    }
+                                                    Err(e) => {
+                                                        self.settings_state.set_status_message(
+                                                            tf(
+                                                                "app.theme_import_failed",
+                                                                &[("error", &e)],
+                                                            ),
+                                                            true,
+                                                        );
+                                                    }
                                                 }
                                             }
                                         }

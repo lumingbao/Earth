@@ -15,6 +15,20 @@ pub struct PreferredSystemFonts {
     pub monospace: Vec<SystemFontCandidate>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemFontOption {
+    pub id: String,
+    pub label: String,
+    pub path: PathBuf,
+    pub postscript_name: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AvailableSystemFonts {
+    pub ui: Vec<SystemFontOption>,
+    pub monospace: Vec<SystemFontOption>,
+}
+
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 mod fallback;
 #[cfg(target_os = "macos")]
@@ -176,6 +190,10 @@ pub fn open_url(url: &str) {
 
 pub fn preferred_system_fonts() -> PreferredSystemFonts {
     imp::preferred_system_fonts()
+}
+
+pub fn available_system_fonts() -> AvailableSystemFonts {
+    imp::available_system_fonts()
 }
 
 pub const AUTOSTART_ARG: &str = "--autostart";
