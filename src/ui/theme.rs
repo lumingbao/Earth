@@ -2,7 +2,7 @@ use crate::model::{AppearanceSettings, MatchHighlight, ThemeMode};
 use crate::search::MatchMask;
 use egui::epaint::FontColorTransferFunction;
 use egui::epaint::text::{FontData, FontDefinitions, FontFamily};
-#[cfg(test)]
+#[cfg(all(test, target_os = "macos"))]
 use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
 use egui::{Color32, CornerRadius, FontId, Stroke, Style, TextFormat, Ui, Visuals};
 use std::path::Path;
