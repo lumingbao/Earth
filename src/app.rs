@@ -1565,12 +1565,24 @@ impl eframe::App for EarthApp {
             .show(ui, |ui| {
                 let outer_rect = card_rect.shrink(1.0);
                 handle_background_window_drag(ui, &ctx, outer_rect, "earth_window_drag_bg");
+                let outer_radius = CornerRadius::same(20);
                 ui.painter()
-                    .rect_filled(outer_rect, CornerRadius::same(18), palette.window_bg);
+                    .rect_filled(outer_rect, outer_radius, palette.window_bg);
                 ui.painter().rect_stroke(
                     outer_rect,
-                    CornerRadius::same(18),
+                    outer_radius,
                     Stroke::new(1.0, palette.border),
+                    egui::StrokeKind::Inside,
+                );
+                let inner_rim = if palette.is_dark {
+                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 16)
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 165)
+                };
+                ui.painter().rect_stroke(
+                    outer_rect.shrink(1.0),
+                    CornerRadius::same(19),
+                    Stroke::new(1.0, inner_rim),
                     egui::StrokeKind::Inside,
                 );
 

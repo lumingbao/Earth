@@ -23,15 +23,19 @@ pub(super) fn render_item_row(
     let in_multi = multi_mode && state.selected_ids.contains(&item.id);
     let highlighted = selected || in_multi;
 
-    let row_fill = if highlighted {
-        palette.row_selected_bg
-    } else {
-        palette.surface_bg
-    };
-
     let row_outer_w = ui.available_width();
     let row_inner_w = (row_outer_w - 16.0).max(80.0);
     let row_inner_h = (row_height - 8.0).max(20.0);
+    let est_row_rect = egui::Rect::from_min_size(ui.cursor().min, vec2(row_outer_w, row_height));
+    let hovered_unselected = !highlighted && ui.rect_contains_pointer(est_row_rect);
+
+    let row_fill = if highlighted {
+        palette.row_selected_bg
+    } else if hovered_unselected {
+        palette.row_hover_bg
+    } else {
+        palette.surface_bg
+    };
 
     let frame = egui::Frame::NONE
         .fill(row_fill)
@@ -279,7 +283,7 @@ pub(super) fn render_item_row(
                         pill_rect,
                         CornerRadius::same(255),
                         if selected {
-                            palette.accent
+                            palette.accent_fill
                         } else {
                             palette.keycap_bg
                         },
@@ -404,7 +408,7 @@ pub(super) fn render_item_row(
             Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), alpha),
         )
     } else if pointer_in_row && state.selected_id != Some(item.id) {
-        Stroke::new(1.0, palette.border_strong)
+        Stroke::new(1.0, palette.border)
     } else {
         Stroke::new(1.0, palette.border_subtle)
     };

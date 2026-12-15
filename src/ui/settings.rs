@@ -230,7 +230,11 @@ pub fn render_settings_view(
             .fill(palette.surface_bg)
             .stroke(Stroke::new(1.0, palette.border))
             .corner_radius(CornerRadius::same(255));
-        if ui.add(back_btn).clicked() {
+        if ui
+            .add(back_btn)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
+        {
             actions.push(SettingsAction::CloseSettings);
         }
 
@@ -265,17 +269,18 @@ pub fn render_settings_view(
         .into_iter()
         .flatten()
     {
-        ui.label(RichText::new(error).size(11.5).color(palette.danger));
+        ui.label(RichText::new(error).size(11.5).color(palette.danger_text));
     }
 
-    // GOSTOCK Segmented Pill Tabs (#F1F4F9 track with #456EFD active pill)
+    // Native macOS segmented control: recessed neutral track with elevated surface thumb
     egui::Frame::NONE
         .fill(palette.card_bg)
-        .corner_radius(CornerRadius::same(16))
+        .stroke(Stroke::new(1.0, palette.border_subtle))
+        .corner_radius(CornerRadius::same(13))
         .inner_margin(egui::Margin::same(3))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 3.0;
                 let tabs = [
                     (SettingsTab::General, t("settings.tab.general")),
                     (SettingsTab::Storage, t("settings.tab.storage")),
@@ -298,25 +303,43 @@ pub fn render_settings_view(
                     })
                     .collect();
                 let total_text_w: f32 = measured.iter().sum();
-                let spacing_total = 4.0 * (tabs.len().saturating_sub(1)) as f32;
+                let spacing_total = 3.0 * (tabs.len().saturating_sub(1)) as f32;
                 let total_avail = (ui.available_width() - spacing_total).max(0.0);
                 let extra_per_tab = ((total_avail - total_text_w) / tabs.len() as f32).max(6.0);
+                let active_thumb_fill = if palette.is_dark {
+                    egui::Color32::from_rgb(74, 74, 79)
+                } else {
+                    palette.surface_bg
+                };
+                let active_thumb_stroke = if palette.is_dark {
+                    egui::Color32::from_rgba_unmultiplied(255, 255, 255, 28)
+                } else {
+                    palette.border
+                };
                 for ((tab, label), text_w) in tabs.into_iter().zip(measured) {
                     let active = state.active_tab == tab;
                     let tab_width = text_w + extra_per_tab;
                     let (rect, resp) =
                         ui.allocate_exact_size(vec2(tab_width, 28.0), egui::Sense::click());
+                    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if active {
                         ui.painter()
-                            .rect_filled(rect, CornerRadius::same(13), palette.accent);
+                            .rect_filled(rect, CornerRadius::same(10), active_thumb_fill);
+                        ui.painter().rect_stroke(
+                            rect,
+                            CornerRadius::same(10),
+                            Stroke::new(1.0, active_thumb_stroke),
+                            egui::StrokeKind::Inside,
+                        );
                     } else if resp.hovered() {
-                        ui.painter()
-                            .rect_filled(rect, CornerRadius::same(13), palette.accent_soft);
+                        ui.painter().rect_filled(
+                            rect,
+                            CornerRadius::same(10),
+                            palette.row_hover_bg,
+                        );
                     }
-                    let text_color = if active {
-                        palette.on_accent
-                    } else if resp.hovered() {
-                        palette.accent_text
+                    let text_color = if active || resp.hovered() {
+                        palette.text_primary
                     } else {
                         palette.text_secondary
                     };
@@ -558,7 +581,7 @@ fn render_general_tab(
                                 .size(11.5)
                                 .color(palette.on_accent),
                         )
-                        .fill(palette.accent)
+                        .fill(palette.accent_fill)
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(255));
                         if padded_button(ui, auth_btn, vec2(12.0, 4.5)).clicked() {
@@ -813,7 +836,7 @@ fn render_update_status_row(
                                     .size(11.0)
                                     .color(palette.on_accent),
                             )
-                            .fill(palette.accent)
+                            .fill(palette.accent_fill)
                             .stroke(Stroke::NONE)
                             .corner_radius(CornerRadius::same(255));
                             if padded_button(ui, restart_btn, vec2(10.0, 3.5)).clicked() {
@@ -837,7 +860,7 @@ fn render_update_status_row(
                                     .size(11.0)
                                     .color(palette.on_accent),
                             )
-                            .fill(palette.accent)
+                            .fill(palette.accent_fill)
                             .stroke(Stroke::NONE)
                             .corner_radius(CornerRadius::same(255));
                             if padded_button(ui, auto_btn, vec2(10.0, 3.5)).clicked() {
@@ -1064,7 +1087,8 @@ fn render_storage_tab(
                 if ui
                     .add(
                         egui::Button::new(
-                            RichText::new(t("settings.storage.clear_all")).color(palette.danger),
+                            RichText::new(t("settings.storage.clear_all"))
+                                .color(palette.danger_text),
                         )
                         .fill(palette.danger_bg)
                         .stroke(Stroke::new(1.0, palette.danger_border))
@@ -1683,10 +1707,13 @@ fn render_editable_string_list(
         let resp = ui.add(edit);
         let add_btn =
             egui::Button::new(RichText::new(t("settings.ignore.add")).color(palette.on_accent))
-                .fill(palette.accent)
+                .fill(palette.accent_fill)
                 .stroke(Stroke::NONE)
                 .corner_radius(CornerRadius::same(255));
-        let add_clicked = ui.add(add_btn).clicked()
+        let add_clicked = ui
+            .add(add_btn)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .clicked()
             || (resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
         if add_clicked {
             let trimmed = draft.trim().to_string();
@@ -1815,10 +1842,15 @@ fn render_advanced_tab(
             let create_btn = egui::Button::new(
                 RichText::new(t("settings.advanced.create_collection")).color(palette.on_accent),
             )
-            .fill(palette.accent)
+            .fill(palette.accent_fill)
             .stroke(Stroke::NONE)
             .corner_radius(CornerRadius::same(255));
-            if ui.add(create_btn).clicked() && !state.new_collection_name.trim().is_empty() {
+            if ui
+                .add(create_btn)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+                && !state.new_collection_name.trim().is_empty()
+            {
                 actions.push(SettingsAction::CreateCollection {
                     name: state.new_collection_name.trim().to_string(),
                     color_hex: state.new_collection_color.clone(),
@@ -1850,7 +1882,7 @@ fn render_advanced_tab(
                                 .size(12.0)
                                 .color(palette.on_accent),
                         )
-                        .fill(palette.accent)
+                        .fill(palette.accent_fill)
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(255));
                         if padded_button(ui, save_btn, vec2(10.0, 4.5)).clicked() || submitted {
@@ -1869,7 +1901,7 @@ fn render_advanced_tab(
                     ui.label(RichText::new(&col.name).size(13.0));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let del_btn = egui::Button::new(
-                            RichText::new(t("settings.advanced.delete")).color(palette.danger),
+                            RichText::new(t("settings.advanced.delete")).color(palette.danger_text),
                         )
                         .fill(palette.danger_bg)
                         .stroke(Stroke::new(1.0, palette.danger_border))

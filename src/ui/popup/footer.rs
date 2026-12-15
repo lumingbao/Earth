@@ -73,7 +73,7 @@ pub(super) fn render_batch_bar(
                     ui,
                     RichText::new(t("batch.delete"))
                         .size(11.5)
-                        .color(palette.danger),
+                        .color(palette.danger_text),
                 )
                 .clicked()
                 {
@@ -194,7 +194,7 @@ pub(super) fn render_footer(
                 ui,
                 RichText::new(t("footer.clear"))
                     .size(11.5)
-                    .color(palette.danger),
+                    .color(palette.danger_text),
             )
             .on_hover_text(tf("footer.clear_tip", &[("shortcut", clear_s)]))
             .clicked()
@@ -366,10 +366,14 @@ pub(super) fn render_about_overlay(
                 ui.add_space(12.0);
                 let close_btn =
                     egui::Button::new(RichText::new(t("about.close")).color(palette.on_accent))
-                        .fill(palette.accent)
+                        .fill(palette.accent_fill)
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(255));
-                if ui.add(close_btn).clicked() {
+                if ui
+                    .add(close_btn)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .clicked()
+                {
                     state.show_about_modal = false;
                 }
             });

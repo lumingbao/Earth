@@ -232,11 +232,12 @@ pub(super) fn render_preview_pane(
                     }
                 }
 
-                let del_btn =
-                    egui::Button::new(RichText::new(t("workbench.delete")).color(palette.danger))
-                        .fill(palette.danger_bg)
-                        .stroke(Stroke::new(1.0, palette.danger_border))
-                        .corner_radius(CornerRadius::same(255));
+                let del_btn = egui::Button::new(
+                    RichText::new(t("workbench.delete")).color(palette.danger_text),
+                )
+                .fill(palette.danger_bg)
+                .stroke(Stroke::new(1.0, palette.danger_border))
+                .corner_radius(CornerRadius::same(255));
                 if padded_button(ui, del_btn, vec2(11.0, 4.5)).clicked() {
                     actions.push(PopupAction::DeleteItem(item.id));
                 }
@@ -271,7 +272,7 @@ pub(super) fn render_preview_pane(
                                 .size(11.0)
                                 .color(palette.on_accent),
                         )
-                        .fill(palette.accent)
+                        .fill(palette.accent_fill)
                         .stroke(Stroke::NONE)
                         .corner_radius(CornerRadius::same(255));
                         if padded_button(ui, save_btn, vec2(9.0, 3.0)).clicked() || enter_hit {
@@ -363,7 +364,7 @@ pub(super) fn render_preview_pane(
                                                 .size(11.0)
                                                 .color(palette.on_accent),
                                         )
-                                        .fill(palette.accent)
+                                        .fill(palette.accent_fill)
                                         .stroke(Stroke::NONE)
                                         .corner_radius(CornerRadius::same(255));
                                         if padded_button(ui, save_btn, vec2(10.0, 3.5)).clicked() {
@@ -517,7 +518,7 @@ pub(super) fn render_preview_pane(
                                         ui.label(t("workbench.loading_preview"));
                                     }
                                     Err(error) => {
-                                        ui.label(RichText::new(error).color(palette.danger));
+                                        ui.label(RichText::new(error).color(palette.danger_text));
                                     }
                                 }
                             }
@@ -682,7 +683,7 @@ pub(super) fn render_preview_pane(
                                                     .size(11.0)
                                                     .color(palette.on_accent),
                                             )
-                                            .fill(palette.accent)
+                                            .fill(palette.accent_fill)
                                             .stroke(Stroke::NONE)
                                             .corner_radius(CornerRadius::same(255));
                                             if padded_button(ui, paste_btn, vec2(10.0, 4.5))
@@ -721,7 +722,9 @@ pub(super) fn render_preview_pane(
                                     }
                                     Err(err) => {
                                         ui.label(
-                                            RichText::new(err).size(11.5).color(palette.danger),
+                                            RichText::new(err)
+                                                .size(11.5)
+                                                .color(palette.danger_text),
                                         );
                                     }
                                 }

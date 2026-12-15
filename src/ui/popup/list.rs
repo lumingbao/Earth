@@ -49,23 +49,45 @@ pub(super) fn render_items_list(
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.vertical_centered(|ui| {
-                    ui.add_space(40.0);
+                    ui.add_space(34.0);
+                    let (badge_rect, _) = ui.allocate_exact_size(vec2(38.0, 38.0), Sense::hover());
+                    ui.painter()
+                        .circle_filled(badge_rect.center(), 19.0, palette.card_bg);
+                    ui.painter().circle_stroke(
+                        badge_rect.center(),
+                        19.0,
+                        Stroke::new(1.0, palette.border_subtle),
+                    );
+                    let icon_rect =
+                        egui::Rect::from_center_size(badge_rect.center(), vec2(18.0, 18.0));
+                    paint_svg_icon(
+                        ui,
+                        icon_rect,
+                        if state.search_query.is_empty() {
+                            SvgIcon::File
+                        } else {
+                            SvgIcon::Search
+                        },
+                        palette.text_secondary,
+                    );
+                    ui.add_space(10.0);
                     ui.label(
                         RichText::new(if state.search_query.is_empty() {
                             t("list.empty_all")
                         } else {
                             t("list.empty_search")
                         })
-                        .size(14.0)
-                        .color(palette.text_secondary),
+                        .size(13.5)
+                        .strong()
+                        .color(palette.text_primary),
                     );
-                    ui.add_space(6.0);
+                    ui.add_space(5.0);
                     ui.label(
                         RichText::new(t("list.empty_hint"))
                             .size(12.0)
                             .color(palette.text_muted),
                     );
-                    ui.add_space(40.0);
+                    ui.add_space(34.0);
                 });
             });
         return;

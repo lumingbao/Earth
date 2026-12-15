@@ -77,6 +77,7 @@ pub struct EarthPalette {
     pub text_secondary: Color32,
     pub text_muted: Color32,
     pub accent: Color32,
+    pub accent_fill: Color32,
     pub accent_hover: Color32,
     pub accent_active: Color32,
     pub accent_soft: Color32,
@@ -132,9 +133,10 @@ impl EarthPalette {
                 border_subtle: Color32::from_rgb(52, 52, 56), // #343438 macOS separatorColor
                 border_strong: Color32::from_rgb(56, 132, 224), // #3884E0 focused System Blue ring
                 text_primary: Color32::from_rgb(245, 245, 247), // #F5F5F7 Apple primary labelColor
-                text_secondary: Color32::from_rgb(152, 152, 157), // #98989D Apple secondaryLabelColor
-                text_muted: Color32::from_rgb(110, 110, 115), // #6E6E73 Apple tertiaryLabelColor
+                text_secondary: Color32::from_rgb(178, 178, 184), // #B2B2B8 WCAG AA (>=5.8:1 on card_bg)
+                text_muted: Color32::from_rgb(156, 156, 162), // #9C9CA2 WCAG AA (>=4.6:1 on card_bg)
                 accent: Color32::from_rgb(10, 132, 255),      // #0A84FF Apple Dark Mode systemBlue
+                accent_fill: Color32::from_rgb(9, 116, 223), // #0974DF WCAG AA (>=4.5:1 w/ white text)
                 accent_hover: Color32::from_rgb(64, 156, 255), // #409CFF lighter systemBlue hover
                 accent_active: Color32::from_rgb(0, 113, 227), // #0071E3 pressed systemBlue
                 accent_soft: Color32::from_rgb(24, 46, 74), // #182E4A soft translucent blue pill fill
@@ -155,7 +157,7 @@ impl EarthPalette {
                 info_bg: Color32::from_rgb(26, 42, 62),     // #1A2A3E
                 info_border: Color32::from_rgb(46, 82, 124), // #2E527C
                 keycap_bg: Color32::from_rgb(54, 54, 58),   // #36363A neutral dark keycap
-                keycap_text: Color32::from_rgb(174, 174, 178), // #AEAEB2 Apple systemGray2
+                keycap_text: Color32::from_rgb(178, 178, 184), // #B2B2B8 WCAG AA keycap label
                 on_accent: Color32::from_rgb(255, 255, 255),
                 corner_radius: appearance.clamped_corner_radius(),
                 high_contrast: appearance.high_contrast,
@@ -173,9 +175,10 @@ impl EarthPalette {
                 border_subtle: Color32::from_rgb(229, 229, 234), // #E5E5EA Apple systemGray5 separator
                 border_strong: Color32::from_rgb(153, 200, 255), // #99C8FF focused System Blue ring
                 text_primary: Color32::from_rgb(29, 29, 31),     // #1D1D1F Apple primary labelColor
-                text_secondary: Color32::from_rgb(110, 110, 115), // #6E6E73 Apple secondaryLabelColor
-                text_muted: Color32::from_rgb(142, 142, 147), // #8E8E93 Apple tertiaryLabelColor
+                text_secondary: Color32::from_rgb(88, 88, 94), // #58585E WCAG AA (>=5.9:1 on card_bg)
+                text_muted: Color32::from_rgb(104, 104, 110), // #68686E WCAG AA (>=4.6:1 on card_bg)
                 accent: Color32::from_rgb(0, 122, 255),       // #007AFF Apple Light Mode systemBlue
+                accent_fill: Color32::from_rgb(0, 113, 236), // #0071EC WCAG AA (>=4.5:1 w/ white text)
                 accent_hover: Color32::from_rgb(30, 140, 255), // #1E8CFF lighter systemBlue hover
                 accent_active: Color32::from_rgb(0, 102, 214), // #0066D6 pressed systemBlue
                 accent_soft: Color32::from_rgb(232, 242, 255), // #E8F2FF soft translucent blue pill fill
@@ -185,18 +188,18 @@ impl EarthPalette {
                 success: Color32::from_rgb(52, 199, 89),   // #34C759 Apple Light Mode systemGreen
                 success_bg: Color32::from_rgb(232, 249, 236), // #E8F9EC tinted systemGreen surface
                 success_border: Color32::from_rgb(179, 234, 193), // #B3EAC1
-                success_text: Color32::from_rgb(36, 138, 61), // #248A3D accessible systemGreen text
+                success_text: Color32::from_rgb(28, 121, 50), // #1C7932 accessible systemGreen text (>=5.0:1)
                 warning_bg: Color32::from_rgb(255, 244, 224), // #FFF4E0 tinted systemOrange surface
                 warning_border: Color32::from_rgb(255, 216, 153), // #FFD899
                 warning_text: Color32::from_rgb(178, 80, 0), // #B25000 accessible systemOrange text
-                danger: Color32::from_rgb(255, 59, 48),    // #FF3B30 Apple Light Mode systemRed
+                danger: Color32::from_rgb(255, 59, 48),      // #FF3B30 Apple Light Mode systemRed
                 danger_bg: Color32::from_rgb(255, 236, 235), // #FFECEB tinted systemRed surface
                 danger_border: Color32::from_rgb(255, 194, 190), // #FFC2BE
-                danger_text: Color32::from_rgb(215, 0, 21), // #D70015 accessible systemRed text
-                info_bg: Color32::from_rgb(232, 242, 255), // #E8F2FF
+                danger_text: Color32::from_rgb(215, 0, 21),  // #D70015 accessible systemRed text
+                info_bg: Color32::from_rgb(232, 242, 255),   // #E8F2FF
                 info_border: Color32::from_rgb(179, 215, 255), // #B3D7FF
                 keycap_bg: Color32::from_rgb(235, 235, 238), // #EBEBEE neutral light keycap
-                keycap_text: Color32::from_rgb(110, 110, 115), // #6E6E73 Apple secondary gray
+                keycap_text: Color32::from_rgb(88, 88, 94),  // #58585E WCAG AA keycap label
                 on_accent: Color32::from_rgb(255, 255, 255),
                 corner_radius: appearance.clamped_corner_radius(),
                 high_contrast: appearance.high_contrast,
@@ -244,6 +247,7 @@ impl EarthPalette {
             } else {
                 Color32::BLACK
             };
+        let accent_fill = ensure_min_contrast(accent, on_accent, 4.5, on_accent == Color32::BLACK);
         let accent_hover = if self.is_dark {
             mix_color(accent, Color32::WHITE, 0.16)
         } else {
@@ -262,6 +266,7 @@ impl EarthPalette {
         };
 
         self.accent = accent;
+        self.accent_fill = accent_fill;
         self.accent_hover = accent_hover;
         self.accent_active = accent_active;
         self.accent_soft = accent_soft;
@@ -320,18 +325,17 @@ impl EarthPalette {
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, self.border_subtle);
         visuals.widgets.noninteractive.corner_radius = self.card_radius();
 
-        // GOSTOCK secondary pill/squircle controls sit cleanly on #FFFFFF / #F1F4F9
+        // Secondary pill/squircle controls sit cleanly on surface_bg with calm neutral macOS hover
         visuals.widgets.inactive.bg_fill = self.surface_bg;
         visuals.widgets.inactive.weak_bg_fill = self.surface_bg;
         visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, self.text_primary);
         visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, self.border);
         visuals.widgets.inactive.corner_radius = CornerRadius::same(255);
 
-        // Hover state: soft cobalt tint & #456EFD outline
-        visuals.widgets.hovered.bg_fill = self.accent_soft;
-        visuals.widgets.hovered.weak_bg_fill = self.accent_soft;
-        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, self.accent_text);
-        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, self.accent);
+        visuals.widgets.hovered.bg_fill = self.row_hover_bg;
+        visuals.widgets.hovered.weak_bg_fill = self.row_hover_bg;
+        visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, self.text_primary);
+        visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, self.border);
         visuals.widgets.hovered.corner_radius = CornerRadius::same(255);
 
         // Active / pressed state
@@ -397,7 +401,9 @@ pub fn card_shadow(palette: &EarthPalette) -> egui::Shadow {
 pub fn padded_button(ui: &mut Ui, btn: egui::Button<'_>, padding: egui::Vec2) -> egui::Response {
     let prev = ui.spacing().button_padding;
     ui.spacing_mut().button_padding = padding;
-    let resp = ui.add(btn.wrap_mode(egui::TextWrapMode::Extend));
+    let resp = ui
+        .add(btn.wrap_mode(egui::TextWrapMode::Extend))
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     ui.spacing_mut().button_padding = prev;
     resp
 }
@@ -1352,5 +1358,47 @@ mod tests {
             assert!(mono_galley.size().x > 20.0);
         });
         out.textures_delta.clear();
+    }
+
+    #[test]
+    fn default_light_and_dark_palettes_meet_wcag_aa_contrast_floor() {
+        for (name, p) in [
+            ("Light", EarthPalette::resolve(ThemeMode::Light, false)),
+            ("Dark", EarthPalette::resolve(ThemeMode::Dark, true)),
+        ] {
+            let pairs = [
+                ("text_primary on window_bg", p.text_primary, p.window_bg),
+                ("text_primary on surface_bg", p.text_primary, p.surface_bg),
+                ("text_secondary on window_bg", p.text_secondary, p.window_bg),
+                (
+                    "text_secondary on surface_bg",
+                    p.text_secondary,
+                    p.surface_bg,
+                ),
+                ("text_secondary on card_bg", p.text_secondary, p.card_bg),
+                ("text_muted on window_bg", p.text_muted, p.window_bg),
+                ("text_muted on surface_bg", p.text_muted, p.surface_bg),
+                ("text_muted on card_bg", p.text_muted, p.card_bg),
+                ("on_accent on accent_fill", p.on_accent, p.accent_fill),
+                ("accent_text on surface_bg", p.accent_text, p.surface_bg),
+                (
+                    "accent_text on row_selected_bg",
+                    p.accent_text,
+                    p.row_selected_bg,
+                ),
+                ("keycap_text on keycap_bg", p.keycap_text, p.keycap_bg),
+                ("danger_text on surface_bg", p.danger_text, p.surface_bg),
+                ("danger_text on danger_bg", p.danger_text, p.danger_bg),
+                ("warning_text on warning_bg", p.warning_text, p.warning_bg),
+                ("success_text on success_bg", p.success_text, p.success_bg),
+            ];
+            for (label, fg, bg) in pairs {
+                let ratio = contrast_ratio(fg, bg);
+                assert!(
+                    ratio >= 4.5,
+                    "[{name}] {label} contrast {ratio:.2}:1 fell below Apple HIG / WCAG AA 4.5:1"
+                );
+            }
+        }
     }
 }

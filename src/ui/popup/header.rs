@@ -123,7 +123,7 @@ pub(super) fn render_header(
             let border_color = if search_focused {
                 palette.accent
             } else if search_hovered || search_frame.response.hovered() {
-                palette.border_strong
+                palette.border
             } else {
                 palette.border_subtle
             };
@@ -131,7 +131,7 @@ pub(super) fn render_header(
                 ui.painter().rect_stroke(
                     sr.expand(1.5),
                     CornerRadius::same(255),
-                    Stroke::new(2.0, tint(palette.accent, 34)),
+                    Stroke::new(2.5, tint(palette.accent, 48)),
                     egui::StrokeKind::Inside,
                 );
             }
@@ -674,7 +674,7 @@ pub(super) fn capsule_button(
     on_click: impl FnOnce(),
 ) -> egui::Response {
     let fill = if active {
-        palette.accent
+        palette.accent_fill
     } else {
         palette.card_bg
     };

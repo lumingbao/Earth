@@ -196,7 +196,7 @@ pub fn render_popup_view(
                                         .size(11.0)
                                         .color(palette.on_accent),
                                 )
-                                .fill(palette.accent)
+                                .fill(palette.accent_fill)
                                 .stroke(Stroke::NONE)
                                 .corner_radius(CornerRadius::same(255));
                                 if padded_button(ui, restart_btn, vec2(10.0, 3.5)).clicked() {
@@ -218,7 +218,7 @@ pub fn render_popup_view(
                                         .size(11.0)
                                         .color(palette.on_accent),
                                 )
-                                .fill(palette.accent)
+                                .fill(palette.accent_fill)
                                 .stroke(Stroke::NONE)
                                 .corner_radius(CornerRadius::same(255));
                                 if padded_button(ui, auto_btn, vec2(10.0, 3.5)).clicked() {
@@ -233,7 +233,7 @@ pub fn render_popup_view(
         ui.add_space(4.0);
     }
     if let Some(error) = &state.service_error {
-        ui.label(RichText::new(error).size(11.5).color(palette.danger));
+        ui.label(RichText::new(error).size(11.5).color(palette.danger_text));
         ui.add_space(4.0);
     }
 
@@ -458,7 +458,7 @@ pub fn render_popup_view(
                 });
                 let pill_size = vec2(galley.size().x + 20.0, galley.size().y + 10.0);
                 let pill_rect = egui::Rect::from_min_size(pos + vec2(12.0, 10.0), pill_size);
-                painter.rect_filled(pill_rect, CornerRadius::same(255), palette.accent);
+                painter.rect_filled(pill_rect, CornerRadius::same(255), palette.accent_fill);
                 painter.galley(pill_rect.min + vec2(10.0, 5.0), galley, palette.on_accent);
                 ctx.request_repaint();
             }
