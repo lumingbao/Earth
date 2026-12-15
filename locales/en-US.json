@@ -57,6 +57,8 @@
   "filter.image": "Images",
   "filter.files": "Files",
   "filter.pinned": "Pinned",
+  "filter.scroll_left_tip": "Scroll categories left (mouse wheel supported)",
+  "filter.scroll_right_tip": "Scroll categories right (mouse wheel supported)",
 
   "footer.stats": "{count} items · {size}",
   "footer.ignore_next_active": "✓ Skip Next",

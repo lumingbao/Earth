@@ -3053,3 +3053,272 @@ fn item_drag_reorders_in_manual_mode_drops_on_capsules_and_starts_external_drag(
     );
     assert!(state.active_item_drag.is_none());
 }
+
+#[test]
+fn overflowing_filter_strip_shows_edge_fade_arrows_supports_wheel_and_drag_edge_scroll() {
+    let ctx = egui::Context::default();
+    let palette = EarthPalette::resolve(crate::model::ThemeMode::Light, false);
+    palette.apply_to_ctx(&ctx);
+
+    let collections: Vec<Collection> = (1..=8)
+        .map(|id| Collection {
+            id,
+            name: format!("收藏分组{id}"),
+            color_hex: "#456EFD".into(),
+            created_at: 0,
+        })
+        .collect();
+    let screen = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(400.0, 120.0));
+    let mut state = PopupState::default();
+    let mut sim_time = 1.0f64;
+
+    let run = |ctx: &egui::Context,
+               state: &mut PopupState,
+               events: Vec<egui::Event>,
+               sim_time: &mut f64|
+     -> (egui::Rect, Vec<egui::Rect>) {
+        *sim_time += 0.05;
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(*sim_time),
+            events,
+            ..Default::default()
+        };
+        let mut strip_rect = egui::Rect::NOTHING;
+        let mut actions = Vec::new();
+        let mut out = ctx.run_ui(raw, |ui| {
+            let content_rect = ctx.content_rect().shrink(12.0);
+            ui.scope_builder(
+                egui::UiBuilder::new()
+                    .max_rect(content_rect)
+                    .layout(Layout::top_down(Align::Min)),
+                |ui| {
+                    ui.set_min_width(content_rect.width());
+                    ui.set_max_width(content_rect.width());
+                    let top = ui.cursor().min;
+                    super::header::render_filter_strip(
+                        ui,
+                        &collections,
+                        state,
+                        &palette,
+                        &mut actions,
+                    );
+                    strip_rect = egui::Rect::from_min_size(top, vec2(content_rect.width(), 24.0));
+                },
+            );
+        });
+        let fade_mesh_rects: Vec<egui::Rect> = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Mesh(m)
+                    if m.vertices.len() == 4
+                        && m.vertices.iter().any(|v| v.color.a() == 0)
+                        && m.vertices.iter().any(|v| v.color.a() == 255) =>
+                {
+                    Some(m.calc_bounds())
+                }
+                _ => None,
+            })
+            .collect();
+        out.textures_delta.clear();
+        (strip_rect, fade_mesh_rects)
+    };
+
+    // Prime layout: content overflows 376px viewport -> right fade mesh rendered (left hidden).
+    let (strip_rect, fade_rects) = run(&ctx, &mut state, vec![], &mut sim_time);
+    assert!(
+        state.filter_content_w > strip_rect.width() + 50.0,
+        "expected overflowing collections: content_w={} strip_w={}",
+        state.filter_content_w,
+        strip_rect.width()
+    );
+    assert_eq!(
+        fade_rects.len(),
+        1,
+        "at scroll=0 only the right edge fade should render, got: {fade_rects:?}"
+    );
+    assert!(
+        fade_rects[0].center().x > strip_rect.center().x,
+        "at scroll=0 the fade should be on the right edge"
+    );
+
+    // 1. Clicking the right arrow button scrolls right smoothly without changing active filter.
+    let right_btn_pos = pos2(strip_rect.right() - 10.0, strip_rect.center().y);
+    let _ = run(
+        &ctx,
+        &mut state,
+        vec![egui::Event::PointerMoved(right_btn_pos)],
+        &mut sim_time,
+    );
+    let _ = run(
+        &ctx,
+        &mut state,
+        vec![
+            egui::Event::PointerMoved(right_btn_pos),
+            egui::Event::PointerButton {
+                pos: right_btn_pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        &mut sim_time,
+    );
+    let _ = run(
+        &ctx,
+        &mut state,
+        vec![
+            egui::Event::PointerMoved(right_btn_pos),
+            egui::Event::PointerButton {
+                pos: right_btn_pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: Modifiers::NONE,
+            },
+        ],
+        &mut sim_time,
+    );
+    // Let animation settle over a few frames.
+    let mut settled_fades = Vec::new();
+    for _ in 0..12 {
+        let (_, m) = run(&ctx, &mut state, vec![], &mut sim_time);
+        settled_fades = m;
+    }
+    assert!(
+        state.filter_scroll_x > 60.0,
+        "clicking right scroll arrow should advance filter_scroll_x, got x={} target={:?} content_w={} strip_rect={:?} fade0={:?} right_btn_pos={:?}",
+        state.filter_scroll_x,
+        state.filter_scroll_target_x,
+        state.filter_content_w,
+        strip_rect,
+        fade_rects[0],
+        right_btn_pos
+    );
+    assert_eq!(
+        state.filter,
+        CategoryFilter::All,
+        "clicking right scroll arrow must not click-through to a capsule beneath it"
+    );
+    assert!(
+        settled_fades
+            .iter()
+            .any(|r| r.center().x < strip_rect.center().x),
+        "scrolled filter strip should show left edge fade indicator, got: {settled_fades:?}"
+    );
+
+    // 2. Hovering the strip and using vertical mouse wheel scrolls horizontally back left.
+    let before_wheel = state.filter_scroll_x;
+    let center = strip_rect.center();
+    let _ = run(
+        &ctx,
+        &mut state,
+        vec![
+            egui::Event::PointerMoved(center),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: vec2(0.0, 90.0),
+                modifiers: Modifiers::NONE,
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+            },
+        ],
+        &mut sim_time,
+    );
+    for _ in 0..12 {
+        let _ = run(&ctx, &mut state, vec![], &mut sim_time);
+    }
+    assert!(
+        state.filter_scroll_x < before_wheel - 20.0,
+        "vertical mouse wheel up over filter strip should scroll left: before={before_wheel} after={}",
+        state.filter_scroll_x
+    );
+
+    // 3. Dragging an item near the right edge of the strip auto-scrolls it right.
+    let before_drag = state.filter_scroll_x;
+    state.active_item_drag = Some(ActiveItemDrag {
+        ids: vec![1],
+        uniform_pinned: Some(false),
+        label: "drag item".into(),
+        os_drag_dispatched: false,
+    });
+    let near_right = pos2(strip_rect.right() - 12.0, strip_rect.center().y);
+    for _ in 0..4 {
+        let _ = run(
+            &ctx,
+            &mut state,
+            vec![egui::Event::PointerMoved(near_right)],
+            &mut sim_time,
+        );
+    }
+    assert!(
+        state.filter_scroll_x > before_drag + 20.0,
+        "dragging near right edge of filter strip should auto-scroll right: before={before_drag} after={}",
+        state.filter_scroll_x
+    );
+
+    // 4. Click-to-center: reset to scroll=0, clicking a capsule on the right half auto-scrolls forward,
+    //    then clicking a capsule on the left half auto-scrolls back toward the start.
+    state.active_item_drag = None;
+    state.filter_scroll_x = 0.0;
+    state.filter_scroll_target_x = Some(0.0);
+    for _ in 0..4 {
+        let _ = run(&ctx, &mut state, vec![], &mut sim_time);
+    }
+    assert!(state.filter_scroll_x < 1.0);
+
+    let click_at =
+        |ctx: &egui::Context, state: &mut PopupState, pos: egui::Pos2, sim_time: &mut f64| {
+            let _ = run(ctx, state, vec![egui::Event::PointerMoved(pos)], sim_time);
+            let _ = run(
+                ctx,
+                state,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                sim_time,
+            );
+            let _ = run(
+                ctx,
+                state,
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Modifiers::NONE,
+                    },
+                ],
+                sim_time,
+            );
+            for _ in 0..12 {
+                let _ = run(ctx, state, vec![], sim_time);
+            }
+        };
+
+    // Click a capsule in the right half (well left of the 20px right arrow button).
+    let right_half_capsule = pos2(strip_rect.right() - 70.0, strip_rect.center().y);
+    click_at(&ctx, &mut state, right_half_capsule, &mut sim_time);
+    assert!(
+        state.filter_scroll_x > 40.0,
+        "clicking a capsule in the right half should smoothly scroll forward, got {}",
+        state.filter_scroll_x
+    );
+
+    // Now click a capsule in the left half (well right of the 20px left arrow button).
+    let after_forward = state.filter_scroll_x;
+    let left_half_capsule = pos2(strip_rect.left() + 65.0, strip_rect.center().y);
+    click_at(&ctx, &mut state, left_half_capsule, &mut sim_time);
+    assert!(
+        state.filter_scroll_x < after_forward - 20.0,
+        "clicking a capsule in the left half should smoothly scroll back: before={after_forward} after={}",
+        state.filter_scroll_x
+    );
+}

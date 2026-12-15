@@ -57,6 +57,8 @@
   "filter.image": "图片",
   "filter.files": "文件",
   "filter.pinned": "固定",
+  "filter.scroll_left_tip": "向左滚动分类标签（支持鼠标滚轮）",
+  "filter.scroll_right_tip": "向右滚动分类标签（支持鼠标滚轮）",
 
   "footer.stats": "{count} 条 · {size}",
   "footer.ignore_next_active": "✓ 忽略下次",
