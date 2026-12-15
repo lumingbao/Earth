@@ -113,15 +113,15 @@ pub(super) fn render_item_row(
                     }
                     if item.is_url {
                         let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        draw_link_badge(ui.painter(), r, palette.accent);
+                        paint_svg_icon(ui, r, SvgIcon::Link, palette.accent);
                     } else if item.is_sensitive() && settings.enable_privacy_masking {
                         let (r, _) = ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        draw_shield_glyph(ui.painter(), r, palette.pin_amber);
+                        paint_svg_icon(ui, r, SvgIcon::Shield, palette.pin_amber);
                     }
                 }
                 ClipKind::Files => {
                     let (r, _) = ui.allocate_exact_size(vec2(15.0, 15.0), Sense::hover());
-                    draw_file_badge(ui.painter(), r, palette.success);
+                    paint_svg_icon(ui, r, SvgIcon::File, palette.success);
                 }
                 ClipKind::Image => {
                     if let Some(thumb) = item.thumb_path.as_deref() {
@@ -297,8 +297,8 @@ pub(super) fn render_item_row(
                 }
 
                 if item.pinned {
-                    let (r, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
-                    draw_pin_badge(ui.painter(), r, palette.pin_amber);
+                    let (r, _) = ui.allocate_exact_size(vec2(13.0, 13.0), Sense::hover());
+                    paint_svg_icon(ui, r, SvgIcon::PinBadge, palette.pin_amber);
                 }
 
                 if let Some(cid) = item.collection_id

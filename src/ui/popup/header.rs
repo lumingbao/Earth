@@ -50,7 +50,7 @@ pub(super) fn render_header(
                     if show_search {
                         let (icon_rect, _) =
                             ui.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-                        draw_search_glyph(ui.painter(), icon_rect, palette.text_secondary);
+                        paint_svg_icon(ui, icon_rect, SvgIcon::Search, palette.text_secondary);
                     }
 
                     let reserve_right = if !show_search {
@@ -150,7 +150,7 @@ pub(super) fn render_header(
             #[cfg(not(target_os = "macos"))]
             let prefs_shortcut = "Ctrl+,";
             let settings_tip = tf("header.settings_tip", &[("shortcut", prefs_shortcut)]);
-            if icon_button(ui, 28.0, false, &settings_tip, palette, draw_gear_glyph).clicked() {
+            if icon_button(ui, 28.0, false, &settings_tip, palette, SvgIcon::Settings).clicked() {
                 actions.push(PopupAction::OpenSettings);
             }
 
@@ -162,7 +162,7 @@ pub(super) fn render_header(
                 state.preview_open,
                 &preview_tip,
                 palette,
-                draw_split_pane_glyph,
+                SvgIcon::PanelRight,
             )
             .clicked()
             {
@@ -175,7 +175,11 @@ pub(super) fn render_header(
                 settings.enable_privacy_masking,
                 t("header.privacy_tip"),
                 palette,
-                draw_shield_glyph,
+                if settings.enable_privacy_masking {
+                    SvgIcon::ShieldCheck
+                } else {
+                    SvgIcon::Shield
+                },
             )
             .clicked()
             {
@@ -196,9 +200,9 @@ pub(super) fn render_header(
                 pause_tip,
                 palette,
                 if settings.paused {
-                    draw_play_glyph
+                    SvgIcon::Play
                 } else {
-                    draw_pause_glyph
+                    SvgIcon::Pause
                 },
             )
             .clicked()
@@ -212,9 +216,18 @@ pub(super) fn render_header(
                 t("header.window_unpinned_tip")
             };
             let pinned_now = state.window_pinned;
-            if icon_button(ui, 28.0, pinned_now, pin_tip, palette, |p, r, c| {
-                draw_window_pin_glyph(p, r, c, pinned_now);
-            })
+            if icon_button(
+                ui,
+                28.0,
+                pinned_now,
+                pin_tip,
+                palette,
+                if pinned_now {
+                    SvgIcon::PinFilled
+                } else {
+                    SvgIcon::Pin
+                },
+            )
             .clicked()
             {
                 state.window_pinned = !state.window_pinned;

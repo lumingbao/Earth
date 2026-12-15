@@ -77,13 +77,55 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SvgIcon {
+    Pin,
+    PinFilled,
+    Pause,
+    Play,
+    Shield,
+    ShieldCheck,
+    PanelRight,
+    Settings,
+    Search,
+    Link,
+    File,
+    PinBadge,
+}
+
+impl SvgIcon {
+    pub fn source(self) -> egui::ImageSource<'static> {
+        match self {
+            Self::Pin => egui::include_image!("../../assets/icons/pin.svg"),
+            Self::PinFilled => egui::include_image!("../../assets/icons/pin-filled.svg"),
+            Self::Pause => egui::include_image!("../../assets/icons/pause.svg"),
+            Self::Play => egui::include_image!("../../assets/icons/play.svg"),
+            Self::Shield => egui::include_image!("../../assets/icons/shield.svg"),
+            Self::ShieldCheck => egui::include_image!("../../assets/icons/shield-check.svg"),
+            Self::PanelRight => egui::include_image!("../../assets/icons/panel-right.svg"),
+            Self::Settings => egui::include_image!("../../assets/icons/settings.svg"),
+            Self::Search => egui::include_image!("../../assets/icons/search.svg"),
+            Self::Link => egui::include_image!("../../assets/icons/link.svg"),
+            Self::File => egui::include_image!("../../assets/icons/file.svg"),
+            Self::PinBadge => egui::include_image!("../../assets/icons/pin-badge.svg"),
+        }
+    }
+}
+
+pub fn paint_svg_icon(ui: &Ui, rect: Rect, icon: SvgIcon, color: Color32) {
+    egui::Image::new(icon.source())
+        .fit_to_exact_size(rect.size())
+        .tint(color)
+        .paint_at(ui, rect);
+}
+
 pub fn icon_button(
     ui: &mut Ui,
     size: f32,
     active: bool,
     tooltip: &str,
     palette: &EarthPalette,
-    draw_fn: impl FnOnce(&egui::Painter, Rect, Color32),
+    icon: SvgIcon,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(size, size), Sense::click());
     if ui.is_rect_visible(rect) {
@@ -115,219 +157,70 @@ pub fn icon_button(
         } else {
             palette.text_primary
         };
-        draw_fn(p, rect.shrink(size * 0.24), color);
+        let icon_side = (size * 0.57).round().max(12.0);
+        let icon_rect = Rect::from_center_size(rect.center(), vec2(icon_side, icon_side));
+        paint_svg_icon(ui, icon_rect, icon, color);
     }
-    response.on_hover_text(tooltip)
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(tooltip)
 }
 
-pub fn draw_split_pane_glyph(p: &egui::Painter, r: Rect, color: Color32) {
-    p.rect_stroke(
-        r,
-        CornerRadius::same(2),
-        Stroke::new(1.4, color),
-        egui::StrokeKind::Inside,
-    );
-    let split_x = r.left() + r.width() * 0.44;
-    p.line_segment(
-        [pos2(split_x, r.top()), pos2(split_x, r.bottom())],
-        Stroke::new(1.4, color),
-    );
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-pub fn draw_gear_glyph(p: &egui::Painter, r: Rect, color: Color32) {
-    let c = r.center();
-    let half = r.width().min(r.height()) * 0.52;
-    let r_outer = half * 0.98;
-    let r_valley = half * 0.72;
-    let teeth = 8usize;
-    let step = std::f32::consts::TAU / teeth as f32;
-
-    let mut pts = Vec::with_capacity(teeth * 5);
-    for i in 0..teeth {
-        let base = i as f32 * step;
-        let offsets = [
-            (-0.24, r_valley),
-            (-0.14, r_outer),
-            (0.14, r_outer),
-            (0.24, r_valley),
-            (0.50, r_valley),
+    #[test]
+    fn all_embedded_svg_icons_parse_and_rasterize_cleanly() {
+        let ctx = egui::Context::default();
+        egui_extras::install_image_loaders(&ctx);
+        let all = [
+            SvgIcon::Pin,
+            SvgIcon::PinFilled,
+            SvgIcon::Pause,
+            SvgIcon::Play,
+            SvgIcon::Shield,
+            SvgIcon::ShieldCheck,
+            SvgIcon::PanelRight,
+            SvgIcon::Settings,
+            SvgIcon::Search,
+            SvgIcon::Link,
+            SvgIcon::File,
+            SvgIcon::PinBadge,
         ];
-        for (frac, rad) in offsets {
-            let a = base + frac * step;
-            pts.push(pos2(c.x + a.cos() * rad, c.y + a.sin() * rad));
-        }
-    }
-
-    p.add(egui::Shape::closed_line(pts, Stroke::new(1.3, color)));
-    p.circle_stroke(c, half * 0.34, Stroke::new(1.35, color));
-}
-
-pub fn draw_pause_glyph(p: &egui::Painter, r: Rect, color: Color32) {
-    let w = r.width() * 0.26;
-    let left_bar = Rect::from_min_max(
-        pos2(r.left() + r.width() * 0.18, r.top()),
-        pos2(r.left() + r.width() * 0.18 + w, r.bottom()),
-    );
-    let right_bar = Rect::from_min_max(
-        pos2(r.right() - r.width() * 0.18 - w, r.top()),
-        pos2(r.right() - r.width() * 0.18, r.bottom()),
-    );
-    p.rect_filled(left_bar, CornerRadius::same(1), color);
-    p.rect_filled(right_bar, CornerRadius::same(1), color);
-}
-
-pub fn draw_play_glyph(p: &egui::Painter, r: Rect, color: Color32) {
-    let pts = vec![
-        pos2(r.left() + r.width() * 0.2, r.top()),
-        pos2(r.right() - r.width() * 0.1, r.center().y),
-        pos2(r.left() + r.width() * 0.2, r.bottom()),
-    ];
-    p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
-}
-
-pub fn draw_shield_glyph(p: &egui::Painter, r: Rect, color: Color32) {
-    let pts = vec![
-        pos2(r.center().x, r.top()),
-        pos2(r.right(), r.top() + r.height() * 0.24),
-        pos2(
-            r.right() - r.width() * 0.12,
-            r.center().y + r.height() * 0.15,
-        ),
-        pos2(r.center().x, r.bottom()),
-        pos2(
-            r.left() + r.width() * 0.12,
-            r.center().y + r.height() * 0.15,
-        ),
-        pos2(r.left(), r.top() + r.height() * 0.24),
-    ];
-    p.add(egui::Shape::closed_line(pts, Stroke::new(1.4, color)));
-}
-
-pub fn draw_search_glyph(p: &egui::Painter, r: Rect, color: Color32) {
-    let rad = r.width().min(r.height()) * 0.34;
-    let c = pos2(r.left() + rad + 1.0, r.top() + rad + 1.0);
-    p.circle_stroke(c, rad, Stroke::new(1.5, color));
-    let dir = std::f32::consts::FRAC_PI_4;
-    p.line_segment(
-        [
-            pos2(c.x + dir.cos() * rad, c.y + dir.sin() * rad),
-            pos2(r.right() - 1.0, r.bottom() - 1.0),
-        ],
-        Stroke::new(1.7, color),
-    );
-}
-
-pub fn draw_pin_badge(p: &egui::Painter, r: Rect, color: Color32) {
-    let c = r.center();
-    p.circle_filled(pos2(c.x, c.y - r.height() * 0.18), r.width() * 0.24, color);
-    p.line_segment(
-        [
-            pos2(c.x, c.y + r.height() * 0.05),
-            pos2(c.x, r.bottom() - 1.0),
-        ],
-        Stroke::new(1.6, color),
-    );
-}
-
-/// Draws the header window-pin toggle glyph (outline when unpinned, filled pushpin head when pinned).
-pub fn draw_window_pin_glyph(p: &egui::Painter, r: Rect, color: Color32, pinned: bool) {
-    let cx = r.center().x;
-    let top = r.top() + 0.5;
-    let cap_bottom = top + r.height() * 0.18;
-    let collar_top = r.top() + r.height() * 0.44;
-    let collar_y = r.top() + r.height() * 0.58;
-    let head_half = r.width() * 0.25;
-    let body_half = r.width() * 0.17;
-    let collar_half = r.width() * 0.35;
-    if pinned {
-        // Decompose into convex parts so egui fill never bridges across the concave waist.
-        p.rect_filled(
-            Rect::from_min_max(pos2(cx - head_half, top), pos2(cx + head_half, cap_bottom)),
-            CornerRadius::same(1),
-            color,
+        let mut ready_count = 0usize;
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(256.0, 64.0))),
+                ..Default::default()
+            },
+            |ui| {
+                for (idx, icon) in all.iter().enumerate() {
+                    let rect = Rect::from_min_size(pos2(idx as f32 * 20.0, 8.0), vec2(16.0, 16.0));
+                    let load = egui::Image::new(icon.source())
+                        .fit_to_exact_size(rect.size())
+                        .load_for_size(ui.ctx(), rect.size());
+                    match load {
+                        Ok(egui::load::TexturePoll::Ready { texture }) => {
+                            assert!(
+                                texture.size.x >= 16.0 && texture.size.y >= 16.0,
+                                "unexpected texture size for {icon:?}: {:?}",
+                                texture.size
+                            );
+                            ready_count += 1;
+                        }
+                        Ok(egui::load::TexturePoll::Pending { .. }) => {
+                            panic!("embedded SVG {icon:?} should load synchronously");
+                        }
+                        Err(err) => {
+                            panic!("embedded SVG {icon:?} failed to parse/rasterize: {err}");
+                        }
+                    }
+                    paint_svg_icon(ui, rect, *icon, Color32::WHITE);
+                }
+            },
         );
-        p.rect_filled(
-            Rect::from_min_max(
-                pos2(cx - body_half, cap_bottom - 0.5),
-                pos2(cx + body_half, collar_top + 0.5),
-            ),
-            CornerRadius::ZERO,
-            color,
-        );
-        p.add(egui::Shape::convex_polygon(
-            vec![
-                pos2(cx - body_half, collar_top),
-                pos2(cx + body_half, collar_top),
-                pos2(cx + collar_half, collar_y),
-                pos2(cx - collar_half, collar_y),
-            ],
-            color,
-            Stroke::NONE,
-        ));
-    } else {
-        let pts = vec![
-            pos2(cx - head_half, top),
-            pos2(cx + head_half, top),
-            pos2(cx + body_half, cap_bottom),
-            pos2(cx + body_half, collar_top),
-            pos2(cx + collar_half, collar_y),
-            pos2(cx - collar_half, collar_y),
-            pos2(cx - body_half, collar_top),
-            pos2(cx - body_half, cap_bottom),
-        ];
-        p.add(egui::Shape::closed_line(pts, Stroke::new(1.35, color)));
+        out.textures_delta.clear();
+        assert_eq!(ready_count, all.len());
     }
-    p.line_segment(
-        [pos2(cx, collar_y), pos2(cx, r.bottom() - 0.5)],
-        Stroke::new(1.45, color),
-    );
-}
-
-pub fn draw_file_badge(p: &egui::Painter, r: Rect, color: Color32) {
-    let fold = r.width() * 0.3;
-    let pts = vec![
-        r.left_top(),
-        pos2(r.right() - fold, r.top()),
-        pos2(r.right(), r.top() + fold),
-        r.right_bottom(),
-        r.left_bottom(),
-    ];
-    p.add(egui::Shape::closed_line(pts, Stroke::new(1.4, color)));
-    p.line_segment(
-        [
-            pos2(r.right() - fold, r.top()),
-            pos2(r.right() - fold, r.top() + fold),
-        ],
-        Stroke::new(1.2, color),
-    );
-    p.line_segment(
-        [
-            pos2(r.right() - fold, r.top() + fold),
-            pos2(r.right(), r.top() + fold),
-        ],
-        Stroke::new(1.2, color),
-    );
-}
-
-pub fn draw_link_badge(p: &egui::Painter, r: Rect, color: Color32) {
-    let left_box = Rect::from_min_max(
-        pos2(r.left(), r.center().y - r.height() * 0.25),
-        pos2(r.center().x + 1.5, r.center().y + r.height() * 0.25),
-    );
-    let right_box = Rect::from_min_max(
-        pos2(r.center().x - 1.5, r.center().y - r.height() * 0.25),
-        pos2(r.right(), r.center().y + r.height() * 0.25),
-    );
-    p.rect_stroke(
-        left_box,
-        CornerRadius::same(3),
-        Stroke::new(1.3, color),
-        egui::StrokeKind::Inside,
-    );
-    p.rect_stroke(
-        right_box,
-        CornerRadius::same(3),
-        Stroke::new(1.3, color),
-        egui::StrokeKind::Inside,
-    );
 }

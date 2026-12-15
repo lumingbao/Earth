@@ -9,11 +9,7 @@ use crate::transforms::{
     QuickActionKind, apply_quick_action, available_quick_actions, format_color_hex,
     format_color_hsl, format_color_rgb, mask_sensitive_preview, text_stats,
 };
-use crate::ui::icons::{
-    draw_earth_emblem, draw_file_badge, draw_gear_glyph, draw_link_badge, draw_pause_glyph,
-    draw_pin_badge, draw_play_glyph, draw_search_glyph, draw_shield_glyph, draw_split_pane_glyph,
-    draw_window_pin_glyph, icon_button,
-};
+use crate::ui::icons::{SvgIcon, draw_earth_emblem, icon_button, paint_svg_icon};
 use crate::ui::media::{ImagePreview, QrExport, ThumbnailCache, qr_pixels};
 use crate::ui::theme::{
     EarthPalette, StatusToast, build_highlighted_layout_job, card_shadow, compact_button,
